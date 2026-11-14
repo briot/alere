@@ -6,7 +6,7 @@ use crate::{
     transactions::{Split, Transaction},
 };
 use chrono::{DateTime, Local};
-use std::{cell::RefCell, rc::Rc};
+use std::sync::{Arc, RwLock};
 
 /// How to display account name.
 /// This includes the basename for the account (level 1), its parent (level 2),
@@ -63,11 +63,11 @@ impl AccountCollection {
         closed: bool,
         opened_on: Option<DateTime<Local>>,
     ) -> Account {
-        let a = Account(Rc::new(RefCell::new(AccountDetails {
+        let a = Account(Arc::new(RwLock::new(AccountDetails {
             id: AccountId(
                 self.accounts
                     .iter()
-                    .map(|a| a.0.borrow().id.0)
+                    .map(|a| a.0.read().expect("account lock poisoned").id.0)
                     .max()
                     .unwrap_or(0)
                     + 1,
@@ -192,45 +192,50 @@ struct AccountDetails {
 }
 
 #[derive(Clone, Debug)]
-pub struct Account(Rc<RefCell<AccountDetails>>);
+pub struct Account(Arc<RwLock<AccountDetails>>);
 
 impl Account {
     pub fn set_name(&mut self, name: &str) {
-        self.0.borrow_mut().name = name.to_owned();
+        self.0.write().expect("account lock poisoned").name = name.to_owned();
     }
 
     pub fn set_kind(&mut self, kind: AccountKind) {
-        self.0.borrow_mut().kind = kind;
+        self.0.write().expect("account lock poisoned").kind = kind;
     }
 
     pub fn set_institution(&mut self, institution: Option<Institution>) {
-        self.0.borrow_mut().institution = institution;
+        self.0.write().expect("account lock poisoned").institution =
+            institution;
     }
 
     pub fn set_description(&mut self, description: Option<&str>) {
-        self.0.borrow_mut()._description = description.map(str::to_owned);
+        self.0.write().expect("account lock poisoned")._description =
+            description.map(str::to_owned);
     }
 
     pub fn set_number(&mut self, number: Option<&str>) {
-        self.0.borrow_mut()._number = number.map(str::to_owned);
+        self.0.write().expect("account lock poisoned")._number =
+            number.map(str::to_owned);
     }
 
     pub fn set_opened_on(&mut self, opened_on: Option<DateTime<Local>>) {
-        self.0.borrow_mut()._opened_on = opened_on;
+        self.0.write().expect("account lock poisoned")._opened_on = opened_on;
     }
 
     pub fn set_closed(&mut self, closed: bool) {
-        self.0.borrow_mut().closed = closed;
+        self.0.write().expect("account lock poisoned").closed = closed;
     }
 
     fn name_internal(&self, kind: AccountNameDepth, into: &mut String) {
+        let parent =
+            self.0.read().expect("account lock poisoned").parent.clone();
         if kind.0 > 1
-            && let Some(p) = &self.0.borrow().parent
+            && let Some(p) = parent
         {
             p.name_internal(AccountNameDepth(kind.0 - 1), into);
             into.push(':');
         }
-        into.push_str(&self.0.borrow().name);
+        into.push_str(&self.0.read().expect("account lock poisoned").name);
     }
 
     /// Return the name of the account, including parents
@@ -242,32 +247,33 @@ impl Account {
     }
 
     pub fn set_parent(&mut self, parent: Account) {
-        self.0.borrow_mut().parent = Some(parent);
+        self.0.write().expect("account lock poisoned").parent = Some(parent);
     }
 
     #[must_use]
     pub fn get_parent(&self) -> Option<Account> {
-        self.0.borrow().parent.clone()
+        self.0.read().expect("account lock poisoned").parent.clone()
     }
 
     /// Return the institution to which an account belongs.  If the account
     /// itself doesn't specify this information, look in the parent account.
     #[must_use]
     pub fn get_institution(&self) -> Option<Institution> {
-        match &self.0.borrow().institution {
-            None => match &self.0.borrow().parent {
-                None => None,
-                Some(p) => p.get_institution(),
-            },
-            Some(inst) => Some(inst.clone()),
+        let (institution, parent) = {
+            let details = self.0.read().expect("account lock poisoned");
+            (details.institution.clone(), details.parent.clone())
+        };
+        match institution {
+            Some(inst) => Some(inst),
+            None => parent.and_then(|p| p.get_institution()),
         }
     }
 
     /// Register a transaction for which one of the splits applies to self.
     /// It keeps the list of transactions sorted.
     pub fn add_transaction(&self, transaction: &Transaction) {
-        //  ??? Fails because when we look at all the splits, we try to borrow
-        //  the AccountRc that contains self, and self is already borrowed as
+        //  ??? Fails because when we look at all the splits, we try to lock
+        //  the Account that contains self, and self is already locked as
         //  mutable.
         match transaction.timestamp_for_account(self) {
             None => {
@@ -278,14 +284,20 @@ impl Account {
                 );
             }
             Some(d) => {
-                let pos =
-                    match self.0.borrow().transactions.binary_search_by(|tx| {
-                        tx.timestamp_for_account(self).cmp(&Some(d))
-                    }) {
-                        Ok(pos) | Err(pos) => pos,
-                    };
+                let transactions = self
+                    .0
+                    .read()
+                    .expect("account lock poisoned")
+                    .transactions
+                    .clone();
+                let pos = match transactions.binary_search_by(|tx| {
+                    tx.timestamp_for_account(self).cmp(&Some(d))
+                }) {
+                    Ok(pos) | Err(pos) => pos,
+                };
                 self.0
-                    .borrow_mut()
+                    .write()
+                    .expect("account lock poisoned")
                     .transactions
                     .insert(pos, transaction.clone());
             }
@@ -303,11 +315,23 @@ impl Account {
             fn next(&mut self) -> Option<Self::Item> {
                 let pos = self.index;
                 self.index += 1;
-                self.account.0.borrow().transactions.get(pos).cloned()
+                self.account
+                    .0
+                    .read()
+                    .expect("account lock poisoned")
+                    .transactions
+                    .get(pos)
+                    .cloned()
             }
 
             fn size_hint(&self) -> (usize, Option<usize>) {
-                let len = self.account.0.borrow().transactions.len();
+                let len = self
+                    .account
+                    .0
+                    .read()
+                    .expect("account lock poisoned")
+                    .transactions
+                    .len();
                 let size = len.saturating_sub(self.index);
                 (size, Some(size))
             }
@@ -333,65 +357,99 @@ impl Account {
 
     #[must_use]
     pub fn cmp_name(&self, right: &Account) -> std::cmp::Ordering {
-        self.0.borrow().name.cmp(&right.0.borrow().name)
+        self.name(AccountNameDepth::basename())
+            .cmp(&right.name(AccountNameDepth::basename()))
     }
 
     #[must_use]
     pub fn get_kind(&self) -> AccountKind {
-        self.0.borrow().kind.clone()
+        self.0.read().expect("account lock poisoned").kind.clone()
     }
 
     pub fn set_id(&mut self, id: AccountId) {
-        self.0.borrow_mut().id = id;
+        self.0.write().expect("account lock poisoned").id = id;
     }
 
     #[must_use]
     pub fn get_id(&self) -> AccountId {
-        self.0.borrow().id
+        self.0.read().expect("account lock poisoned").id
     }
 
     #[must_use]
     pub fn get_description(&self) -> String {
-        self.0.borrow()._description.clone().unwrap_or_default()
+        self.0
+            .read()
+            .expect("account lock poisoned")
+            ._description
+            .clone()
+            .unwrap_or_default()
     }
 
     #[must_use]
     pub fn get_number(&self) -> String {
-        self.0.borrow()._number.clone().unwrap_or_default()
+        self.0
+            .read()
+            .expect("account lock poisoned")
+            ._number
+            .clone()
+            .unwrap_or_default()
     }
 
     #[must_use]
     pub fn get_iban(&self) -> String {
-        self.0.borrow().iban.clone().unwrap_or_default()
+        self.0
+            .read()
+            .expect("account lock poisoned")
+            .iban
+            .clone()
+            .unwrap_or_default()
     }
 
     #[must_use]
     pub fn get_opened_on(&self) -> Option<DateTime<Local>> {
-        self.0.borrow()._opened_on
+        self.0.read().expect("account lock poisoned")._opened_on
     }
 
     pub fn set_display_commodity(&mut self, commodity: Commodity) {
-        self.0.borrow_mut().display_commodity = Some(commodity);
+        self.0
+            .write()
+            .expect("account lock poisoned")
+            .display_commodity = Some(commodity);
     }
 
     #[must_use]
     pub fn get_display_commodity(&self) -> Option<Commodity> {
-        self.0.borrow().display_commodity.clone()
+        self.0
+            .read()
+            .expect("account lock poisoned")
+            .display_commodity
+            .clone()
     }
 
     pub fn set_iban(&mut self, iban: &str) {
-        self.0.borrow_mut().iban = Some(iban.to_string());
+        self.0.write().expect("account lock poisoned").iban =
+            Some(iban.to_string());
     }
 
     pub fn add_reconciliation(&mut self, rec: Reconciliation) {
-        self.0.borrow_mut().reconciliations.push(rec);
+        self.0
+            .write()
+            .expect("account lock poisoned")
+            .reconciliations
+            .push(rec);
     }
 
     pub fn for_each_reconciliation<F>(&self, mut cb: F)
     where
         F: FnMut(&Reconciliation),
     {
-        for r in &self.0.borrow().reconciliations {
+        let reconciliations = self
+            .0
+            .read()
+            .expect("account lock poisoned")
+            .reconciliations
+            .clone();
+        for r in &reconciliations {
             cb(r);
         }
     }
@@ -409,11 +467,23 @@ impl Account {
             fn next(&mut self) -> Option<Self::Item> {
                 let pos = self.index;
                 self.index += 1;
-                self.account.0.borrow().reconciliations.get(pos).cloned()
+                self.account
+                    .0
+                    .read()
+                    .expect("account lock poisoned")
+                    .reconciliations
+                    .get(pos)
+                    .cloned()
             }
 
             fn size_hint(&self) -> (usize, Option<usize>) {
-                let len = self.account.0.borrow().reconciliations.len();
+                let len = self
+                    .account
+                    .0
+                    .read()
+                    .expect("account lock poisoned")
+                    .reconciliations
+                    .len();
                 let size = len.saturating_sub(self.index);
                 (size, Some(size))
             }
@@ -426,12 +496,12 @@ impl Account {
     }
 
     pub fn close(&mut self) {
-        self.0.borrow_mut().closed = true;
+        self.0.write().expect("account lock poisoned").closed = true;
     }
 
     #[must_use]
     pub fn is_closed(&self) -> bool {
-        self.0.borrow().closed
+        self.0.read().expect("account lock poisoned").closed
     }
 
     /// Get the date when the account was closed.
@@ -441,11 +511,14 @@ impl Account {
         if !self.is_closed() {
             return None;
         }
-        self.0
-            .borrow()
+        let last_transaction = self
+            .0
+            .read()
+            .expect("account lock poisoned")
             .transactions
             .last()
-            .and_then(|tx| tx.splits().first().map(|s| s.post_ts))
+            .cloned();
+        last_transaction.and_then(|tx| tx.splits().first().map(|s| s.post_ts))
     }
 }
 

@@ -1,7 +1,6 @@
 use std::{
-    cell::{Ref, RefCell},
     collections::HashMap,
-    rc::Rc,
+    sync::{Arc, RwLock},
 };
 
 #[derive(Clone, Copy, Eq, PartialEq, Debug, Hash)]
@@ -27,17 +26,21 @@ pub enum PriceSourceFrom {
 }
 
 #[derive(Clone, Debug)]
-pub struct PriceSource(Rc<RefCell<PriceSourceDetails>>);
+pub struct PriceSource(Arc<RwLock<PriceSourceDetails>>);
 
 impl PriceSource {
     #[must_use]
-    pub fn get_name(&self) -> Ref<'_, String> {
-        Ref::map(self.0.borrow(), |p| &p.name)
+    pub fn get_name(&self) -> String {
+        self.0
+            .read()
+            .expect("price source lock poisoned")
+            .name
+            .clone()
     }
 
     #[must_use]
     pub fn get_id(&self) -> PriceSourceId {
-        self.0.borrow().id
+        self.0.read().expect("price source lock poisoned").id
     }
 }
 
@@ -55,12 +58,12 @@ impl PriceSourceCollection {
         let id = PriceSourceId(
             self.sources
                 .values()
-                .map(|s| s.0.borrow().id.0)
+                .map(|s| s.get_id().0)
                 .max()
                 .unwrap_or(0)
                 + 1,
         );
-        let s = PriceSource(Rc::new(RefCell::new(PriceSourceDetails {
+        let s = PriceSource(Arc::new(RwLock::new(PriceSourceDetails {
             id,
             name: name.to_string(),
         })));

@@ -2,7 +2,7 @@
 /// various computations.
 use crate::account_categories::AccountCategory;
 use case_insensitive_hashmap::CaseInsensitiveHashMap;
-use std::{cell::RefCell, rc::Rc};
+use std::sync::{Arc, RwLock};
 
 pub struct AccountKindCollection {
     kinds: CaseInsensitiveHashMap<AccountKind>,
@@ -233,7 +233,7 @@ impl AccountKindDetails {
 }
 
 #[derive(Clone, Debug)]
-pub struct AccountKind(Rc<RefCell<AccountKindDetails>>);
+pub struct AccountKind(Arc<RwLock<AccountKindDetails>>);
 
 impl AccountKind {
     #[must_use]
@@ -243,7 +243,7 @@ impl AccountKind {
         name_when_negative: &str,
         category: AccountCategory,
     ) -> Self {
-        AccountKind(Rc::new(RefCell::new(AccountKindDetails::new(
+        AccountKind(Arc::new(RwLock::new(AccountKindDetails::new(
             name,
             name_when_positive,
             name_when_negative,
@@ -252,59 +252,86 @@ impl AccountKind {
     }
     #[must_use]
     pub fn set_is_work_income(self, is_work_income: bool) -> Self {
-        self.0.borrow_mut().is_work_income = is_work_income;
+        self.0
+            .write()
+            .expect("account kind lock poisoned")
+            .is_work_income = is_work_income;
         self
     }
     #[must_use]
     pub fn set_is_passive_income(self, is_passive_income: bool) -> Self {
-        self.0.borrow_mut().is_passive_income = is_passive_income;
+        self.0
+            .write()
+            .expect("account kind lock poisoned")
+            .is_passive_income = is_passive_income;
         self
     }
     #[must_use]
     pub fn set_is_unrealized(self, is_unrealized: bool) -> Self {
-        self.0.borrow_mut().is_unrealized = is_unrealized;
+        self.0
+            .write()
+            .expect("account kind lock poisoned")
+            .is_unrealized = is_unrealized;
         self
     }
     #[must_use]
     pub fn set_is_networth(self, is_networth: bool) -> Self {
-        self.0.borrow_mut().is_networth = is_networth;
+        self.0
+            .write()
+            .expect("account kind lock poisoned")
+            .is_networth = is_networth;
         self
     }
     #[must_use]
     pub fn set_is_trading(self, is_trading: bool) -> Self {
-        self.0.borrow_mut().is_trading = is_trading;
+        self.0
+            .write()
+            .expect("account kind lock poisoned")
+            .is_trading = is_trading;
         self
     }
     #[must_use]
     pub fn set_is_stock(self, is_stock: bool) -> Self {
-        self.0.borrow_mut().is_stock = is_stock;
+        self.0.write().expect("account kind lock poisoned").is_stock = is_stock;
         self
     }
     #[must_use]
     pub fn set_is_income_tax(self, is_income_tax: bool) -> Self {
-        self.0.borrow_mut().is_income_tax = is_income_tax;
+        self.0
+            .write()
+            .expect("account kind lock poisoned")
+            .is_income_tax = is_income_tax;
         self
     }
     #[must_use]
     pub fn set_is_misc_tax(self, is_misc_tax: bool) -> Self {
-        self.0.borrow_mut().is_misc_tax = is_misc_tax;
+        self.0
+            .write()
+            .expect("account kind lock poisoned")
+            .is_misc_tax = is_misc_tax;
         self
     }
 
     #[must_use]
     pub fn is_expense(&self) -> bool {
-        matches!(self.0.borrow().category, AccountCategory::EXPENSE)
+        matches!(
+            self.0.read().expect("account kind lock poisoned").category,
+            AccountCategory::EXPENSE
+        )
     }
 
     #[must_use]
     pub fn is_income(&self) -> bool {
-        matches!(self.0.borrow().category, AccountCategory::INCOME)
+        matches!(
+            self.0.read().expect("account kind lock poisoned").category,
+            AccountCategory::INCOME
+        )
     }
 
     #[must_use]
     pub fn is_user(&self) -> bool {
         matches!(
-            self.0.borrow().category,
+            self.0.read().expect("account kind lock poisoned").category,
             AccountCategory::EQUITY
                 | AccountCategory::ASSET
                 | AccountCategory::LIABILITY
@@ -315,85 +342,122 @@ impl AccountKind {
     /// balance,...)
     #[must_use]
     pub fn is_equity(&self) -> bool {
-        matches!(self.0.borrow().category, AccountCategory::EQUITY)
-            && !self.is_networth()
+        matches!(
+            self.0.read().expect("account kind lock poisoned").category,
+            AccountCategory::EQUITY
+        ) && !self.is_networth()
     }
 
     #[must_use]
     pub fn get_name(&self) -> String {
-        self.0.borrow().name.clone()
+        self.0
+            .read()
+            .expect("account kind lock poisoned")
+            .name
+            .clone()
     }
 
     #[must_use]
     pub fn get_name_when_positive(&self) -> String {
-        self.0.borrow()._name_when_positive.clone()
+        self.0
+            .read()
+            .expect("account kind lock poisoned")
+            ._name_when_positive
+            .clone()
     }
 
     #[must_use]
     pub fn get_name_when_negative(&self) -> String {
-        self.0.borrow()._name_when_negative.clone()
+        self.0
+            .read()
+            .expect("account kind lock poisoned")
+            ._name_when_negative
+            .clone()
     }
 
     #[must_use]
     pub fn get_category(&self) -> AccountCategory {
-        self.0.borrow().category
+        self.0.read().expect("account kind lock poisoned").category
     }
 
     #[must_use]
     pub fn cmp_name(&self, right: &AccountKind) -> std::cmp::Ordering {
-        self.0.borrow().name.cmp(&right.0.borrow().name)
+        self.get_name().cmp(&right.get_name())
     }
 
     #[must_use]
     pub fn is_unrealized(&self) -> bool {
-        self.0.borrow().is_unrealized
+        self.0
+            .read()
+            .expect("account kind lock poisoned")
+            .is_unrealized
     }
 
     #[must_use]
     pub fn is_networth(&self) -> bool {
-        self.0.borrow().is_networth
+        self.0
+            .read()
+            .expect("account kind lock poisoned")
+            .is_networth
     }
 
     #[must_use]
     pub fn is_income_tax(&self) -> bool {
-        self.0.borrow().is_income_tax
+        self.0
+            .read()
+            .expect("account kind lock poisoned")
+            .is_income_tax
     }
 
     #[must_use]
     pub fn is_misc_tax(&self) -> bool {
-        self.0.borrow().is_misc_tax
+        self.0
+            .read()
+            .expect("account kind lock poisoned")
+            .is_misc_tax
     }
 
     #[must_use]
     pub fn is_liquid(&self) -> bool {
-        matches!(self.0.borrow().category, AccountCategory::EQUITY)
-            && self.is_networth()
+        matches!(
+            self.0.read().expect("account kind lock poisoned").category,
+            AccountCategory::EQUITY
+        ) && self.is_networth()
     }
 
     #[must_use]
     pub fn is_trading(&self) -> bool {
-        self.0.borrow().is_trading
+        self.0
+            .read()
+            .expect("account kind lock poisoned")
+            .is_trading
     }
 
     #[must_use]
     pub fn is_stock(&self) -> bool {
-        self.0.borrow().is_stock
+        self.0.read().expect("account kind lock poisoned").is_stock
     }
 
     #[must_use]
     pub fn is_work_income(&self) -> bool {
-        self.0.borrow().is_work_income
+        self.0
+            .read()
+            .expect("account kind lock poisoned")
+            .is_work_income
     }
 
     #[must_use]
     pub fn is_passive_income(&self) -> bool {
-        self.0.borrow().is_passive_income
+        self.0
+            .read()
+            .expect("account kind lock poisoned")
+            .is_passive_income
     }
 }
 
 impl PartialEq for AccountKind {
     fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self.0.as_ptr(), other.0.as_ptr())
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 

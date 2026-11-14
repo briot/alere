@@ -1,4 +1,4 @@
-use std::{cell::RefCell, rc::Rc};
+use std::sync::{Arc, RwLock};
 
 #[derive(Default)]
 pub struct InstitutionCollection {
@@ -15,7 +15,7 @@ impl InstitutionCollection {
         city: Option<&str>,
         phone: Option<&str>,
     ) -> Institution {
-        let inst = Institution(Rc::new(RefCell::new(InstitutionDetails {
+        let inst = Institution(Arc::new(RwLock::new(InstitutionDetails {
             name: name.into(),
             _manager: manager.map(|s| s.into()),
             _street: street.map(|s| s.into()),
@@ -36,42 +36,53 @@ impl InstitutionCollection {
 }
 
 #[derive(Clone, Debug)]
-pub struct Institution(Rc<RefCell<InstitutionDetails>>);
+pub struct Institution(Arc<RwLock<InstitutionDetails>>);
 
 impl Institution {
     #[must_use]
     pub fn set_icon(self, icon: String) -> Self {
-        self.0.borrow_mut().icon = Some(icon);
+        self.0.write().expect("institution lock poisoned").icon = Some(icon);
         self
     }
 
     #[must_use]
     pub fn cmp_name(&self, right: &Institution) -> std::cmp::Ordering {
-        self.0.borrow().name.cmp(&right.0.borrow().name)
+        self.get_name().cmp(&right.get_name())
     }
 
     pub fn set_bic(&mut self, bic: &str) {
-        self.0.borrow_mut().bic = Some(bic.to_string());
+        self.0.write().expect("institution lock poisoned").bic =
+            Some(bic.to_string());
     }
 
     pub fn set_url(&mut self, url: &str) {
-        self.0.borrow_mut().url = Some(url.to_string());
+        self.0.write().expect("institution lock poisoned").url =
+            Some(url.to_string());
     }
 
     #[must_use]
     pub fn get_name(&self) -> String {
-        self.0.borrow().name.clone()
+        self.0
+            .read()
+            .expect("institution lock poisoned")
+            .name
+            .clone()
     }
 
     #[must_use]
     pub fn get_icon(&self) -> String {
-        self.0.borrow().icon.clone().unwrap_or_default()
+        self.0
+            .read()
+            .expect("institution lock poisoned")
+            .icon
+            .clone()
+            .unwrap_or_default()
     }
 }
 
 impl PartialEq for Institution {
     fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self.0.as_ptr(), other.0.as_ptr())
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 

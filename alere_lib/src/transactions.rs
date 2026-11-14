@@ -9,8 +9,8 @@ use anyhow::Result;
 use chrono::{DateTime, Local};
 use itertools::Itertools;
 use std::{
-    cell::{Ref, RefCell},
-    rc::Rc,
+    ops::Deref,
+    sync::{Arc, RwLock, RwLockReadGuard},
 };
 
 #[derive(Debug)]
@@ -30,7 +30,7 @@ pub enum ReconcileKind {
 /// Details used to build a new transaction.
 /// Such objects are short-lived.  All fields are made public and with default,
 /// so one can use
-///     TransactionRc::new(TransactionDetails {
+///     Transaction::new_with_details(TransactionArgs {
 ///         memo: Some("ssdsd"),
 ///         ..Default::default()
 ///     })
@@ -76,13 +76,22 @@ struct TransactionDetails {
 }
 
 #[derive(Debug, Clone)]
-pub struct Transaction(Rc<RefCell<TransactionDetails>>);
+pub struct Transaction(Arc<RwLock<TransactionDetails>>);
+
+pub struct TransactionSplits<'a>(RwLockReadGuard<'a, TransactionDetails>);
+
+impl Deref for TransactionSplits<'_> {
+    type Target = Vec<Split>;
+    fn deref(&self) -> &Self::Target {
+        &self.0.splits
+    }
+}
 
 impl Transaction {
     // Create a new transaction with default fields
 
     pub fn new_with_details(details: TransactionArgs) -> Self {
-        Transaction(Rc::new(RefCell::new(TransactionDetails {
+        Transaction(Arc::new(RwLock::new(TransactionDetails {
             memo: details
                 .memo
                 .and_then(|m| if m.is_empty() { None } else { Some(m.into()) }),
@@ -95,7 +104,7 @@ impl Transaction {
 
     #[must_use]
     pub fn new_with_default() -> Self {
-        Transaction(Rc::new(RefCell::new(TransactionDetails::default())))
+        Transaction(Arc::new(RwLock::new(TransactionDetails::default())))
     }
 
     /// Create a new split for this transaction
@@ -112,10 +121,11 @@ impl Transaction {
             post_ts,
             operation,
         };
-        let mut tr = Rc::get_mut(&mut self.0)
-            .expect("Couldn'get get mut ref to transation")
-            .borrow_mut();
-        tr.splits.push(split);
+        self.0
+            .write()
+            .expect("transaction lock poisoned")
+            .splits
+            .push(split);
     }
 
     /// Check that the transaction obeys the accounting equations, i.e.
@@ -123,7 +133,8 @@ impl Transaction {
     #[must_use]
     pub fn is_balanced(&self) -> bool {
         let mut total = MultiValue::zero();
-        for s in &self.0.borrow().splits {
+        let details = self.0.read().expect("transaction lock poisoned");
+        for s in &details.splits {
             match &s.operation {
                 Operation::Credit(value) => {
                     total += value;
@@ -158,10 +169,19 @@ impl Transaction {
         match check_number {
             None | Some("") => {}
             Some(num) => {
-                let is_none = self.0.borrow().check_number.is_none();
+                let current = self
+                    .0
+                    .read()
+                    .expect("transaction lock poisoned")
+                    .check_number
+                    .clone();
+                let is_none = current.is_none();
                 if is_none {
-                    self.0.borrow_mut().check_number = Some(num.into());
-                } else if let Some(old) = &self.0.borrow().check_number
+                    self.0
+                        .write()
+                        .expect("transaction lock poisoned")
+                        .check_number = Some(num.into());
+                } else if let Some(old) = &current
                     && old != num
                 {
                     Err(format!(
@@ -177,7 +197,12 @@ impl Transaction {
         match memo {
             None | Some("") => {}
             Some(memo) => {
-                let is_same = match &self.0.borrow().memo {
+                let is_same = match &self
+                    .0
+                    .read()
+                    .expect("transaction lock poisoned")
+                    .memo
+                {
                     None => false,
                     Some(old) => old == memo,
                 };
@@ -188,7 +213,8 @@ impl Transaction {
                 // to be editable, so we keep the memo from the split
                 // instead.
                 if !is_same {
-                    self.0.borrow_mut().memo = Some(memo.into());
+                    self.0.write().expect("transaction lock poisoned").memo =
+                        Some(memo.into());
                 }
             }
         }
@@ -200,34 +226,52 @@ impl Transaction {
             Some(payee) => {
                 // ??? kmymoney allows different payees for each
                 // split.  We only keep the first one.
-                let should_set = self.0.borrow().payee.is_none();
+                let should_set = self
+                    .0
+                    .read()
+                    .expect("transaction lock poisoned")
+                    .payee
+                    .is_none();
                 if should_set {
-                    self.0.borrow_mut().payee = Some(payee.clone());
+                    self.0.write().expect("transaction lock poisoned").payee =
+                        Some(payee.clone());
                 }
             }
         }
     }
 
     #[must_use]
-    pub fn splits(&self) -> Ref<'_, Vec<Split>> {
-        Ref::map(self.0.borrow(), |tx| &tx.splits)
+    pub fn splits(&self) -> TransactionSplits<'_> {
+        TransactionSplits(self.0.read().expect("transaction lock poisoned"))
     }
 
     /// Find a memo or description for the transaction, possibly looking into
     /// splits themselves.
     #[must_use]
-    pub fn memo(&self) -> Ref<'_, Option<String>> {
-        Ref::map(self.0.borrow(), |tx| &tx.memo)
+    pub fn memo(&self) -> Option<String> {
+        self.0
+            .read()
+            .expect("transaction lock poisoned")
+            .memo
+            .clone()
     }
 
     #[must_use]
     pub fn check_number(&self) -> Option<String> {
-        self.0.borrow().check_number.clone()
+        self.0
+            .read()
+            .expect("transaction lock poisoned")
+            .check_number
+            .clone()
     }
 
     #[must_use]
     pub fn payee(&self) -> Option<Payee> {
-        self.0.borrow().payee.clone()
+        self.0
+            .read()
+            .expect("transaction lock poisoned")
+            .payee
+            .clone()
     }
 
     #[must_use]
@@ -235,7 +279,8 @@ impl Transaction {
         &self,
         account: &Account,
     ) -> Option<DateTime<Local>> {
-        for s in &self.0.borrow().splits {
+        let details = self.0.read().expect("transaction lock poisoned");
+        for s in &details.splits {
             if s.account == *account {
                 return Some(s.post_ts);
             }
@@ -259,7 +304,8 @@ impl Transaction {
         format!(
             "[{}]",
             self.0
-                .borrow()
+                .read()
+                .expect("transaction lock poisoned")
                 .splits
                 .iter()
                 .map(|s| s.display(format))

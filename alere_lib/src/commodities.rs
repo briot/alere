@@ -1,7 +1,4 @@
-use std::{
-    cell::{Ref, RefCell},
-    rc::Rc,
-};
+use std::sync::{Arc, RwLock};
 
 #[derive(Copy, Clone, Debug, Hash, PartialEq, Eq)]
 pub struct CommodityId(u32);
@@ -14,62 +11,81 @@ impl CommodityId {
 }
 
 #[derive(Clone, Debug)]
-pub struct Commodity(Rc<RefCell<CommodityDetails>>);
+pub struct Commodity(Arc<RwLock<CommodityDetails>>);
 
 impl Commodity {
     /// Return a persistent, unique id
     #[must_use]
     pub fn get_id(&self) -> CommodityId {
-        self.0.borrow().id
+        self.0.read().expect("commodity lock poisoned").id
     }
 
     #[must_use]
     pub fn is_currency(&self) -> bool {
-        self.0.borrow().is_currency
+        self.0.read().expect("commodity lock poisoned").is_currency
     }
 
     /// Returns the display precision for a given commodity.
     #[must_use]
     pub fn get_display_precision(&self) -> u8 {
-        self.0.borrow().display_precision
+        self.0
+            .read()
+            .expect("commodity lock poisoned")
+            .display_precision
     }
 
     #[must_use]
-    pub fn get_name(&self) -> Ref<'_, String> {
-        Ref::map(self.0.borrow(), |d| &d.name)
+    pub fn get_name(&self) -> String {
+        self.0.read().expect("commodity lock poisoned").name.clone()
     }
 
     #[must_use]
-    pub fn get_symbol(&self) -> Ref<'_, String> {
-        Ref::map(self.0.borrow(), |d| &d.symbol)
+    pub fn get_symbol(&self) -> String {
+        self.0
+            .read()
+            .expect("commodity lock poisoned")
+            .symbol
+            .clone()
     }
 
     #[must_use]
     pub fn symbol_after(&self) -> bool {
-        self.0.borrow().symbol_after
+        self.0.read().expect("commodity lock poisoned").symbol_after
     }
 
     #[must_use]
     pub fn get_quote_symbol(&self) -> Option<String> {
-        self.0.borrow()._quote_symbol.clone()
+        self.0
+            .read()
+            .expect("commodity lock poisoned")
+            ._quote_symbol
+            .clone()
     }
 
     #[must_use]
     pub fn get_quote_source(&self) -> Option<String> {
-        self.0.borrow()._quote_source.clone()
+        self.0
+            .read()
+            .expect("commodity lock poisoned")
+            ._quote_source
+            .clone()
     }
 
     pub fn set_isin(&mut self, isin: &str) {
-        self.0.borrow_mut().isin = Some(isin.to_string());
+        self.0.write().expect("commodity lock poisoned").isin =
+            Some(isin.to_string());
     }
 
     pub fn set_quote_source(&mut self, source: &str) {
-        self.0.borrow_mut()._quote_source = Some(source.to_string());
+        self.0
+            .write()
+            .expect("commodity lock poisoned")
+            ._quote_source = Some(source.to_string());
     }
 
     #[must_use]
     pub fn matches(&self, name: &str) -> bool {
-        let details = self.0.borrow();
+        let details = self.0.read().expect("commodity lock poisoned");
         details.name == name
             || details.symbol == name
             || details._quote_symbol.as_deref() == Some(name)
@@ -78,7 +94,7 @@ impl Commodity {
 
 impl PartialEq for Commodity {
     fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self.0.as_ptr(), other.0.as_ptr())
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 
@@ -106,11 +122,11 @@ impl CommodityCollection {
         quote_symbol: Option<&str>,
         display_precision: u8,
     ) -> Commodity {
-        let c = Commodity(Rc::new(RefCell::new(CommodityDetails {
+        let c = Commodity(Arc::new(RwLock::new(CommodityDetails {
             id: CommodityId(
                 self.commodities
                     .iter()
-                    .map(|c| c.0.borrow().id.0)
+                    .map(|c| c.get_id().0)
                     .max()
                     .unwrap_or(0)
                     + 1,
