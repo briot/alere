@@ -152,7 +152,7 @@ fn cashflow(
     )?;
     let unrealized = metrics
         .into_iter()
-        .map(|metric| -&metric.unrealized_liquid)
+        .map(|metric| -(&metric.unrealized + &metric.marked_unrealized))
         .collect::<Vec<_>>();
     let income_root = repo
         .accounts()

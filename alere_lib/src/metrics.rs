@@ -195,6 +195,8 @@ pub struct Metrics {
     pub unrealized: MultiValue,
     pub unrealized_liquid: MultiValue,
     pub unrealized_illiquid: MultiValue,
+    // Unrealized-gain category entries explicitly recorded as transactions.
+    pub marked_unrealized: MultiValue,
 
     // P&L / total income, where total income includes unrealized income.
     pub saving_rate: Option<Decimal>,
@@ -245,6 +247,7 @@ struct MetricsArgs {
     expense: MultiValue,
     income_tax: MultiValue,
     misc_tax: MultiValue,
+    marked_unrealized: MultiValue,
 }
 
 impl Metrics {
@@ -265,6 +268,8 @@ impl Metrics {
         let end_illiquid = prices.convert_multi_value(&args.end_illiquid, up);
         let end_liabilities =
             prices.convert_multi_value(&args.end_liabilities, up);
+        let marked_unrealized =
+            prices.convert_multi_value(&args.marked_unrealized, up);
         let income_tax = prices.convert_multi_value(&args.income_tax, up);
         let start_nw = &start_liquid + &start_illiquid;
         let end_nw = &end_liquid + &end_illiquid;
@@ -302,6 +307,7 @@ impl Metrics {
             // Liability balance changes remain in net worth and are
             // classified as expenses above, not illiquid unrealized changes.
             unrealized_illiquid: &pnl_illiquid - &pnl_liabilities,
+            marked_unrealized,
             income_tax,
             misc_tax: args.misc_tax,
             start_networth_liquid: start_liquid,
@@ -346,7 +352,9 @@ impl Metrics {
                 for s in tx.splits().iter() {
                     let kind = s.account.get_kind();
                     if kind.is_unrealized() {
-                        // nothing to do
+                        if interval.intv.contains(s.post_ts) {
+                            args.marked_unrealized.apply(&s.operation);
+                        }
                     } else if kind.is_expense()
                         || kind.is_income()
                         || kind.is_passive_income()
