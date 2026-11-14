@@ -27,7 +27,7 @@ use alere_lib::{
     repositories::Repository,
     times::{Instant, Intv},
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 use chrono::Local;
 use clap::{CommandFactory, Parser};
 use futures::executor::block_on;
@@ -118,6 +118,7 @@ fn networth(
             column_percent: percent,
             account_names: AccountNameDepth::basename(),
         },
+        None,
     )?;
     println!("{}", output);
     Ok(())
@@ -141,6 +142,26 @@ fn cashflow(
 ) -> Result<()> {
     globals.format.negate = true;
 
+    let metrics = alere_lib::metrics::Metrics::load(
+        repo,
+        alere_lib::metrics::Settings {
+            commodity: globals.commodity.clone(),
+            intervals: periods.to_vec(),
+        },
+        globals.reftime,
+    )?;
+    let unrealized = metrics
+        .into_iter()
+        .map(|metric| -&metric.unrealized_liquid)
+        .collect::<Vec<_>>();
+    let income_root = repo
+        .accounts()
+        .iter()
+        .find(|account| {
+            account.get_kind().is_income() && account.get_parent().is_none()
+        })
+        .context("Income root account was not found")?;
+
     let income_expenses = networth_view(
         repo,
         |acc| acc.get_kind().is_expense() || acc.get_kind().is_income(),
@@ -162,6 +183,7 @@ fn cashflow(
             column_percent: percent,
             account_names: AccountNameDepth::basename(),
         },
+        Some((&income_root, &unrealized)),
     );
     println!("{}", income_expenses.unwrap());
     Ok(())

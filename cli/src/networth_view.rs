@@ -1,6 +1,7 @@
 use crate::global_settings::GlobalSettings;
 use alere_lib::{
     accounts::{Account, AccountNameDepth},
+    multi_values::MultiValue,
     networth::{Networth, NetworthRow},
     repositories::Repository,
     tree_keys::Key,
@@ -35,6 +36,7 @@ pub fn networth_view<F>(
     globals: &GlobalSettings,
     networth_settings: alere_lib::networth::Settings,
     view_settings: &crate::networth_view::Settings,
+    computed_income: Option<(&Account, &[MultiValue])>,
 ) -> Result<String>
 where
     F: FnMut(&Account) -> bool,
@@ -45,6 +47,9 @@ where
         globals.reftime,
         account_filter,
     )?;
+    if let Some((parent, values)) = computed_income {
+        networth.add_computed_income(parent, values)?;
+    }
 
     type Data<'a> = NodeData<Key, NetworthRow>;
 

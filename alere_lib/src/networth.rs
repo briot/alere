@@ -1,3 +1,5 @@
+use crate::account_categories::AccountCategory;
+use crate::account_kinds::AccountKind;
 use crate::accounts::Account;
 use crate::commodities::Commodity;
 use crate::errors::AlrError;
@@ -356,5 +358,63 @@ impl Networth {
         }
 
         Ok(result)
+    }
+
+    /// Add a computed Unrealized income row below the supplied Income
+    /// account. Values must already be converted to the view currency and
+    /// correspond one-to-one with this networth view's intervals.
+    pub fn add_computed_income(
+        &mut self,
+        parent: &Account,
+        values: &[MultiValue],
+    ) -> Result<()> {
+        anyhow::ensure!(
+            values.len() == self.intervals.len(),
+            "computed income values do not match networth intervals"
+        );
+
+        let row = NetworthRow(
+            values
+                .iter()
+                .map(|value| Balance {
+                    value: value.clone(),
+                    market_value: value.clone(),
+                })
+                .collect(),
+        );
+        let kind = AccountKind::new(
+            "Unrealized",
+            "Income",
+            "Expense",
+            AccountCategory::INCOME,
+        );
+        let key = Key::AccountKind(kind);
+        let interval_count = self.intervals.len();
+        let parents = std::iter::successors(Some(parent.clone()), |account| {
+            account.get_parent()
+        })
+        .map(Key::Account);
+        *self
+            .tree
+            .try_get(&key, parents, |_| NetworthRow::new(interval_count)) =
+            row.clone();
+
+        if self.settings.subtotals {
+            let parent_key = Key::Account(parent.clone());
+            let mut found = false;
+            self.tree.traverse_mut(
+                |node| {
+                    if node.data.key == parent_key {
+                        node.data.data += &row;
+                        found = true;
+                    }
+                    Ok(())
+                },
+                true,
+            )?;
+            anyhow::ensure!(found, "Income parent account was not found");
+        }
+        self.total += &row;
+        Ok(())
     }
 }
