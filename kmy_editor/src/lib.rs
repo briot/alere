@@ -175,6 +175,10 @@ impl KmyEditor {
         Self::exec_sql(&self.path, &sql)
     }
 
+    pub fn execute_sql(&self, sql: &str) -> Result<()> {
+        Self::exec_sql(&self.path, sql)
+    }
+
     pub fn path(&self) -> &PathBuf {
         &self.path
     }

@@ -294,13 +294,19 @@ impl Networth {
             //  place.
             //  ??? We could just iterate over all transactions and apply
             //  splits to corresponding accounts.
-            acc.for_each_split(|s| {
-                for (intv, r) in result.intervals.iter().zip(&mut row.0) {
-                    if intv.intv.contains(s.post_ts) {
-                        r.value.apply(&s.operation);
+
+            for tx in repo.transactions.iter_for_account(&acc) {
+                for s in tx.splits().iter() {
+                    if s.account == acc {
+                        for (intv, r) in result.intervals.iter().zip(&mut row.0)
+                        {
+                            if intv.intv.contains(s.post_ts) {
+                                r.value.apply(&s.operation);
+                            }
+                        }
                     }
                 }
-            });
+            }
 
             for ((v, intv), res) in row
                 .0

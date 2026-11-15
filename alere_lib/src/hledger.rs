@@ -123,12 +123,17 @@ impl Exporter for Hledger {
                         // not be fully ordered.
 
                         let mut total = MultiValue::zero();
-                        split.account.for_each_split(|s| {
-                            //  Do not apply split itself
-                            if s.post_ts < split.post_ts {
-                                total.apply(&s.operation);
+
+                        for tx in
+                            repo.transactions.iter_for_account(&split.account)
+                        {
+                            for s in tx.splits().iter() {
+                                //  Do not apply split itself
+                                if s.post_ts < split.post_ts {
+                                    total.apply(&s.operation);
+                                }
                             }
-                        });
+                        }
 
                         buf.write_all((-&total).display(format).as_bytes())?;
                         buf.write_all(b"  @ 0 ;  split\n   ")?;

@@ -284,7 +284,14 @@ impl Performance {
             // acc and any split applying to a user account.  This is how
             // much the operation actually cost.
 
-            for tx in acc.iter_transactions() {
+            let mut transactions: Vec<_> =
+                repo.transactions.iter_for_account(&acc).collect();
+            transactions.sort_by(|tx1, tx2| {
+                tx1.timestamp_for_account(&acc)
+                    .cmp(&tx2.timestamp_for_account(&acc))
+            });
+
+            for tx in transactions {
                 // Ignore transactions which have not happened at the
                 // valuation date.  This lets callers request historical
                 // performance snapshots by passing that date as `now`.

@@ -1,9 +1,10 @@
 use crate::{
-    accounts::{Account, AccountNameDepth},
+    accounts::{Account, AccountId, AccountNameDepth},
     errors::AlrError,
     formatters::Formatter,
     multi_values::{MultiValue, Operation, Value},
     payees::Payee,
+    recurring::RecurringTransaction,
 };
 use anyhow::Result;
 use chrono::{DateTime, Local};
@@ -318,9 +319,15 @@ impl Transaction {
 pub struct TransactionCollection {
     /// List of transactions, kept sorted
     tx: Vec<Transaction>,
+
+    recurring_transactions: Vec<RecurringTransaction>,
 }
 
 impl TransactionCollection {
+    pub fn add_recurring(&mut self, rt: RecurringTransaction) {
+        self.recurring_transactions.push(rt);
+    }
+
     /// Registers a transaction, which must be sorted.
     /// It is also added to all relevant accounts.
     pub fn add(&mut self, tr: Transaction) -> Result<()> {
@@ -328,10 +335,10 @@ impl TransactionCollection {
             Err(AlrError::Str(format!("Transaction not balanced: {:?}", tr)))?;
         }
 
-        for s in tr.splits().iter() {
-            // Add the transaction to each account it applies to
-            s.account.add_transaction(&tr);
-        }
+        // for s in tr.splits().iter() {
+        //     // Add the transaction to each account it applies to
+        //     s.account.add_transaction(&tr);
+        // }
 
         let tx_stamp = tr.timestamp();
 
@@ -346,7 +353,55 @@ impl TransactionCollection {
 
     /// Return all transactions, sorted by timestamp
     pub fn iter(&self) -> impl Iterator<Item = &Transaction> {
-        self.tx.iter()
+        self.iter_with_filter(|_| true)
+    }
+
+    /// Return all transactions for which at least one split applies to the
+    /// account.  They are not sorted.
+    pub fn iter_for_account(
+        &self,
+        account: &Account,
+    ) -> impl Iterator<Item = &Transaction> {
+        let id = account.get_id();
+        self.iter_with_filter(move |tr| {
+            tr.splits().iter().any(|s| s.account.get_id() == id)
+        })
+    }
+
+    /// Return all transactions matching the filter.
+    /// They are not sorted
+    pub fn iter_with_filter(
+        &self,
+        filter: impl Fn(&Transaction) -> bool,
+    ) -> impl Iterator<Item = &Transaction> {
+        struct TransactionIter<'b, F> {
+            index: usize,
+            transactions: &'b Vec<Transaction>,
+            filter: F,
+        }
+        impl<'b, F> Iterator for TransactionIter<'b, F>
+        where
+            F: Fn(&Transaction) -> bool,
+        {
+            type Item = &'b Transaction;
+
+            fn next(&mut self) -> Option<Self::Item> {
+                loop {
+                    let item = self.transactions.get(self.index);
+                    self.index += 1;
+                    let tr = item?;
+                    if (self.filter)(tr) {
+                        return item;
+                    }
+                }
+            }
+        }
+
+        TransactionIter {
+            index: 0,
+            transactions: &self.tx,
+            filter,
+        }
     }
 }
 

@@ -30,7 +30,8 @@ no effect because recurring transactions are not represented yet.
 returns transactions affecting the listed account IDs. Each transaction
 includes all of its splits and the legacy frontend ledger fields. Split amounts
 and running balances are converted to the requested currency; share quantities
-remain in their account commodity. Recurring transactions are not returned.
+remain in their account commodity. Recurring transactions are simulated in the future
+with `recurring: true` and their 1-based occurrence index `occ`.
 
 The legacy frontend endpoints are also available: `GET /api/incomeexpense`,
 `GET /api/prices/{accountId}`, `GET /api/price_source/list`, `POST /api/online`,

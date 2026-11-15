@@ -8,6 +8,7 @@ use crate::{
     payees::PayeeCollection,
     price_sources::{PriceSourceCollection, PriceSourceFrom},
     prices::{Price, PriceCollection},
+    recurring::RecurringTransaction,
     transactions::{Transaction, TransactionCollection},
 };
 use anyhow::Result;
@@ -29,6 +30,10 @@ impl Repository {
     #[must_use]
     pub fn transactions(&self) -> &TransactionCollection {
         &self.transactions
+    }
+
+    pub fn add_recurring_transaction(&mut self, rt: RecurringTransaction) {
+        self.transactions.add_recurring(rt);
     }
 
     #[must_use]
@@ -122,15 +127,18 @@ impl Repository {
         #[allow(clippy::mutable_key_type)]
         let mut balances = std::collections::HashMap::new();
         for account in self.accounts.iter() {
-            account.for_each_split(|split| {
-                let mut mv = crate::multi_values::MultiValue::default();
-                mv.apply(&split.operation);
-                for value in mv.iter() {
-                    *balances
-                        .entry(value.commodity.clone())
-                        .or_insert(rust_decimal::Decimal::ZERO) += value.amount;
+            for tr in self.transactions.iter_for_account(&account) {
+                for split in tr.splits().iter() {
+                    let mut mv = crate::multi_values::MultiValue::default();
+                    mv.apply(&split.operation);
+                    for value in mv.iter() {
+                        *balances
+                            .entry(value.commodity.clone())
+                            .or_insert(rust_decimal::Decimal::ZERO) +=
+                            value.amount;
+                    }
                 }
-            });
+            }
         }
         balances
     }

@@ -8,10 +8,14 @@ use crate::multi_values::{MultiValue, Operation, Value};
 use crate::payees::Payee;
 use crate::price_sources::{PriceSource, PriceSourceFrom};
 use crate::prices::Price;
+use crate::recurring::{
+    Adjustment, EndCondition, Frequency, RecurrenceSchedule,
+    RecurringTransaction,
+};
 use crate::repositories::Repository;
 use crate::transactions::{ReconcileKind, Transaction, TransactionArgs};
 use anyhow::{Context, Result};
-use chrono::{DateTime, Local, NaiveDate};
+use chrono::{DateTime, Datelike, Local, NaiveDate};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use std::collections::HashMap;
@@ -54,8 +58,86 @@ pub fn parse_price(text: &str, price_precision: u8) -> Result<Option<Decimal>> {
 #[cfg(feature = "kmymoney")]
 use ::{
     futures::TryStreamExt, //  make try_next visible
-    sqlx::{Connection, Row, SqliteConnection, query},
+    sqlx::{Connection, Row, SqliteConnection, query, query_scalar},
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WeekendAdjustment {
+    #[default]
+    Exact,
+    PreviousWorkingDay,
+    NextWorkingDay,
+}
+
+#[cfg(feature = "kmymoney")]
+#[derive(Debug)]
+struct KmmScheduleRow {
+    name: Option<String>,
+    schedule: RecurrenceSchedule,
+}
+
+fn parse_occurrence(
+    occ: i32,
+    interval: u8,
+    start_date: NaiveDate,
+    last_day: bool,
+    end: EndCondition,
+) -> Frequency {
+    let day = if last_day { 0 } else { start_date.day() as i8 };
+    match occ {
+        1 => Frequency::Once { date: start_date },
+        2 => Frequency::Daily {
+            interval,
+            end,
+            start_date,
+        },
+        4 => Frequency::Weekly {
+            interval,
+            end,
+            start_date,
+        },
+        8 | 18 => Frequency::Weekly {
+            interval: interval * 2,
+            end,
+            start_date,
+        },
+        32 => Frequency::Monthly {
+            interval,
+            after: start_date,
+            day,
+            end,
+            if_not_exist: Adjustment::PreviousDay,
+        },
+        64 => Frequency::Monthly {
+            interval: interval * 2,
+            day,
+            end,
+            after: start_date,
+            if_not_exist: Adjustment::PreviousDay,
+        },
+        128 => Frequency::Monthly {
+            interval: interval * 3,
+            day,
+            end,
+            after: start_date,
+            if_not_exist: Adjustment::PreviousDay,
+        },
+        256 => Frequency::Monthly {
+            interval: interval * 6,
+            day,
+            end,
+            after: start_date,
+            if_not_exist: Adjustment::PreviousDay,
+        },
+        16384 => Frequency::Yearly {
+            interval,
+            start_date,
+            end,
+            if_not_exist: Adjustment::PreviousDay,
+        },
+        _ => Frequency::Once { date: start_date },
+    }
+}
 
 #[cfg(feature = "kmymoney")]
 #[derive(Default)]
@@ -520,6 +602,96 @@ impl KmyMoneyImporter {
         Ok(())
     }
 
+    async fn import_schedules(
+        &mut self,
+        conn: &mut SqliteConnection,
+    ) -> Result<HashMap<String, KmmScheduleRow>> {
+        let mut schedules = HashMap::new();
+        let has_table: i32 = query_scalar::<_, i32>(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='kmmSchedules'",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap_or(0);
+
+        if has_table == 0 {
+            return Ok(schedules);
+        }
+
+        let mut stream = query("SELECT * FROM kmmSchedules").fetch(conn);
+        while let Some(row) = stream.try_next().await? {
+            let id: String = row.get("id");
+            let name: Option<String> = row.try_get("name").ok();
+            let occ: i32 = row
+                .try_get::<i32, _>("occurence")
+                .or_else(|_| {
+                    row.try_get::<i16, _>("occurence").map(|v| v as i32)
+                })
+                .or_else(|_| {
+                    row.try_get::<i64, _>("occurence").map(|v| v as i32)
+                })
+                .unwrap_or(32);
+            let multiplier: u8 = row
+                .try_get::<u8, _>("occurenceMultiplier")
+                .or_else(|_| row.try_get::<u8, _>("occurenceMultiplier"))
+                .or_else(|_| row.try_get::<u8, _>("occurenceMultiplier"))
+                .unwrap_or(1);
+
+            let start_date = row
+                .try_get::<NaiveDate, _>("startDate")
+                .unwrap_or_else(|_| Local::now().date_naive());
+            let end_date = row.try_get::<NaiveDate, _>("endDate").ok();
+
+            let last_day = row
+                .try_get::<&str, _>("lastDayInMonth")
+                .map(|s| s.eq_ignore_ascii_case("Y"))
+                .unwrap_or(false);
+
+            let weekend_opt: i32 = row
+                .try_get::<i32, _>("weekendOption")
+                .or_else(|_| {
+                    row.try_get::<i16, _>("weekendOption").map(|v| v as i32)
+                })
+                .or_else(|_| {
+                    row.try_get::<i64, _>("weekendOption").map(|v| v as i32)
+                })
+                .unwrap_or(2);
+
+            let auto_enter = row
+                .try_get::<&str, _>("autoEnter")
+                .map(|s| s.eq_ignore_ascii_case("Y"))
+                .unwrap_or(false);
+
+            let sched = KmmScheduleRow {
+                name,
+                schedule: RecurrenceSchedule {
+                    repeat: parse_occurrence(
+                        occ,
+                        multiplier,
+                        start_date,
+                        last_day,
+                        match end_date {
+                            None => EndCondition::Forever,
+                            Some(d) => EndCondition::Date(d),
+                        },
+                    ),
+                    weekend_adjustment: match weekend_opt {
+                        0 => Adjustment::PreviousDay,
+                        1 => Adjustment::NextDay,
+                        _ => Adjustment::ExactOrSkip,
+                    },
+                    auto_enter,
+                },
+                // last_payment: row.try_get::<NaiveDate, _>("lastPayment").ok(),
+                // next_due: row.try_get::<NaiveDate, _>("nextPaymentDue").ok(),
+            };
+            println!("found schedule {:?}", sched);
+            schedules.insert(id, sched);
+        }
+
+        Ok(schedules)
+    }
+
     /// Example of multi-currency transaction:
     ///   kmmTransactions:
     ///   * id=1   currencyId=USD
@@ -536,64 +708,54 @@ impl KmyMoneyImporter {
     async fn import_transactions(
         &mut self,
         conn: &mut SqliteConnection,
-    ) -> Result<HashMap<String, (Commodity, Transaction)>> {
+    ) -> Result<(
+        HashMap<String, (Commodity, Transaction)>,
+        HashMap<String, (Commodity, Transaction)>,
+    )> {
         let mut tx = HashMap::new();
+        let mut sched_tx = HashMap::new();
 
         let mut stream = query("SELECT * FROM kmmTransactions").fetch(conn);
         while let Some(row) = stream.try_next().await? {
+            let currency = self
+                .commodities
+                .get(row.get::<&str, _>("currencyId"))
+                .unwrap()
+                .clone();
+            let transaction = Transaction::new_with_details(TransactionArgs {
+                memo: row.get("memo"),
+                entry_date: row
+                    .get::<Option<NaiveDate>, _>("entryDate")
+                    .map(|d| {
+                        d.and_hms_opt(0, 0, 0)
+                            .unwrap()
+                            .and_local_timezone(Local)
+                            .unwrap()
+                    })
+                    // Unset for a scheduled transaction
+                    .unwrap_or(Local::now()),
+                ..Default::default()
+            });
+
             match row.get::<&str, _>("txType") {
                 "N" => {
                     tx.insert(
                         row.get::<String, _>("id"),
-                        (
-                            self.commodities
-                                .get(row.get::<&str, _>("currencyId"))
-                                .unwrap()
-                                .clone(),
-                            Transaction::new_with_details(TransactionArgs {
-                                memo: row.get("memo"),
-                                entry_date: row
-                                    .get::<Option<NaiveDate>, _>("entryDate")
-                                    .map(|d| {
-                                        d.and_hms_opt(0, 0, 0)
-                                            .unwrap()
-                                            .and_local_timezone(Local)
-                                            .unwrap()
-                                    })
-                                    // Unset for a scheduled transaction
-                                    .unwrap_or(Local::now()),
-                                ..Default::default()
-                            }),
-                        ),
+                        (currency, transaction),
                     );
-                    // ??? Not imported from kmmTransactions
-                    //    bankId
-                    //    postDate
                 }
                 "S" => {
-                    // Do not import scheduled transactions that haven't been
-                    // entered.
-                    // ??? Not imported from kmmSchedules
-                    //    id
-                    //    name
-                    //    type + typeString
-                    //    occurrence + occurrenceString
-                    //    occurrenceMultiplier
-                    //    paymentType + paymentTypeString
-                    //    startDate
-                    //    endDate
-                    //    fixed
-                    //    lastDayInMonth
-                    //    autoEnter
-                    //    lastPayment
-                    //    weekendOption + weekendOptionString
+                    sched_tx.insert(
+                        row.get::<String, _>("id"),
+                        (currency, transaction),
+                    );
                 }
                 t => {
                     panic!("??? Does not handle transactions with type {}", t);
                 }
             }
         }
-        Ok(tx)
+        Ok((tx, sched_tx))
     }
 
     async fn import_splits(
@@ -601,6 +763,8 @@ impl KmyMoneyImporter {
         repo: &mut Repository,
         conn: &mut SqliteConnection,
         mut tx: HashMap<String, (Commodity, Transaction)>,
+        mut sched_tx: HashMap<String, (Commodity, Transaction)>,
+        mut schedules: HashMap<String, KmmScheduleRow>,
     ) -> Result<()> {
         let mut equity_account: Option<Account> = None;
 
@@ -613,11 +777,13 @@ impl KmyMoneyImporter {
             let account = self.accounts.get(k_account).unwrap();
             let (tx_currency, tx) = match tx.get_mut(tid) {
                 Some((c, t)) => (c, t),
-                None => {
-                    //  The transaction was ignored earlier, likely it is
-                    //  a scheduled transaction.
-                    continue;
-                }
+                None => match sched_tx.get_mut(tid) {
+                    Some((c, t)) => (c, t),
+                    None => {
+                        // The transaction was ignored earlier
+                        continue;
+                    }
+                },
             };
             let account_currency = self.commodities.get(k_account).unwrap();
             let account_precision = *self
@@ -855,6 +1021,32 @@ impl KmyMoneyImporter {
         for t in tx.into_iter() {
             repo.add_transaction(t.1.1)?;
         }
+
+        for (id, (_comm, template)) in sched_tx.into_iter() {
+            let (name, schedule) = match schedules.remove(&id) {
+                Some(s) => (s.name, s.schedule),
+                None => (
+                    None,
+                    RecurrenceSchedule {
+                        repeat: Frequency::Once {
+                            date: template.timestamp().date_naive(),
+                        },
+                        weekend_adjustment: Adjustment::ExactOrSkip,
+                        auto_enter: false,
+                    },
+                ),
+            };
+            println!(
+                "MANU add recurring transaction {:?} {:?}",
+                name, schedule
+            );
+            repo.add_recurring_transaction(RecurringTransaction {
+                id,
+                name,
+                schedule,
+                template,
+            });
+        }
         Ok(())
     }
 }
@@ -866,7 +1058,7 @@ impl Importer for KmyMoneyImporter {
         path: &Path,
         report_progress: impl Fn(u64, u64),
     ) -> Result<Repository> {
-        const MAX_PROGRESS: u64 = 13;
+        const MAX_PROGRESS: u64 = 14;
 
         let mut repo = Repository::default();
         report_progress(1, MAX_PROGRESS);
@@ -901,14 +1093,18 @@ impl Importer for KmyMoneyImporter {
         self.import_prices(&mut repo, &mut conn).await?;
         report_progress(10, MAX_PROGRESS);
 
-        let tx = self.import_transactions(&mut conn).await?;
+        let (tx, sched_tx) = self.import_transactions(&mut conn).await?;
         report_progress(11, MAX_PROGRESS);
 
-        self.import_splits(&mut repo, &mut conn, tx).await?;
+        let schedules = self.import_schedules(&mut conn).await?;
         report_progress(12, MAX_PROGRESS);
 
-        self.import_key_values(&mut conn).await?;
+        self.import_splits(&mut repo, &mut conn, tx, sched_tx, schedules)
+            .await?;
         report_progress(13, MAX_PROGRESS);
+
+        self.import_key_values(&mut conn).await?;
+        report_progress(14, MAX_PROGRESS);
 
         Ok(repo)
     }

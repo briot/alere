@@ -3845,6 +3845,7 @@ dependencies = [
  "axum",
  "chrono",
  "futures",
+ "kmy_editor",
  "mime_guess",
  "rust-embed",
  "rust_decimal",

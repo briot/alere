@@ -3,7 +3,6 @@ use crate::{
     commodities::Commodity,
     institutions::Institution,
     multi_values::MultiValue,
-    transactions::{Split, Transaction},
 };
 use chrono::{DateTime, Local};
 use std::sync::{Arc, RwLock};
@@ -82,7 +81,6 @@ impl AccountCollection {
             closed,
             _opened_on: opened_on,
             display_commodity: None,
-            transactions: Vec::new(),
             reconciliations: Vec::new(),
         })));
         self.accounts.push(a.clone());
@@ -184,10 +182,6 @@ struct AccountDetails {
 
     kind: AccountKind,
 
-    // The chronologically sorted list of transactions for which at least one
-    // split applies to the account.
-    transactions: Vec<Transaction>,
-
     reconciliations: Vec<Reconciliation>,
 }
 
@@ -267,92 +261,6 @@ impl Account {
             Some(inst) => Some(inst),
             None => parent.and_then(|p| p.get_institution()),
         }
-    }
-
-    /// Register a transaction for which one of the splits applies to self.
-    /// It keeps the list of transactions sorted.
-    pub fn add_transaction(&self, transaction: &Transaction) {
-        //  ??? Fails because when we look at all the splits, we try to lock
-        //  the Account that contains self, and self is already locked as
-        //  mutable.
-        match transaction.timestamp_for_account(self) {
-            None => {
-                panic!(
-                    "Could not insert irrelevant transaction {:?} \
-                        in account {:?}",
-                    transaction, self
-                );
-            }
-            Some(d) => {
-                let transactions = self
-                    .0
-                    .read()
-                    .expect("account lock poisoned")
-                    .transactions
-                    .clone();
-                let pos = match transactions.binary_search_by(|tx| {
-                    tx.timestamp_for_account(self).cmp(&Some(d))
-                }) {
-                    Ok(pos) | Err(pos) => pos,
-                };
-                self.0
-                    .write()
-                    .expect("account lock poisoned")
-                    .transactions
-                    .insert(pos, transaction.clone());
-            }
-        }
-    }
-
-    pub fn iter_transactions(&self) -> impl Iterator<Item = Transaction> + '_ {
-        struct Iter<'b> {
-            account: &'b Account,
-            index: usize,
-        }
-        impl Iterator for Iter<'_> {
-            type Item = Transaction;
-
-            fn next(&mut self) -> Option<Self::Item> {
-                let pos = self.index;
-                self.index += 1;
-                self.account
-                    .0
-                    .read()
-                    .expect("account lock poisoned")
-                    .transactions
-                    .get(pos)
-                    .cloned()
-            }
-
-            fn size_hint(&self) -> (usize, Option<usize>) {
-                let len = self
-                    .account
-                    .0
-                    .read()
-                    .expect("account lock poisoned")
-                    .transactions
-                    .len();
-                let size = len.saturating_sub(self.index);
-                (size, Some(size))
-            }
-        }
-
-        Iter {
-            account: self,
-            index: 0,
-        }
-    }
-
-    pub fn for_each_split<F>(&self, mut cb: F)
-    where
-        F: FnMut(&Split),
-    {
-        self.iter_transactions().for_each(|tx| {
-            tx.splits()
-                .iter()
-                .filter(|s| s.account == *self)
-                .for_each(&mut cb)
-        });
     }
 
     #[must_use]
@@ -511,14 +419,10 @@ impl Account {
         if !self.is_closed() {
             return None;
         }
-        let last_transaction = self
-            .0
-            .read()
-            .expect("account lock poisoned")
-            .transactions
-            .last()
-            .cloned();
-        last_transaction.and_then(|tx| tx.splits().first().map(|s| s.post_ts))
+        // ??? Should look at the most recent transaction: this requires
+        // the repo, sorting, ... then get the split.post_ts
+        // repo.transactions.iter_for_account(&self)
+        None
     }
 }
 

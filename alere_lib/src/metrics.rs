@@ -295,8 +295,8 @@ impl Metrics {
                 / &expense,
             passive_income_ratio: (&args.passive_income - &unrealized)
                 / (&args.income - &unrealized),
-            roi: (&args.passive_income + &unrealized
-                + &pnl_illiquid - &pnl_liabilities)
+            roi: (&args.passive_income + &unrealized + &pnl_illiquid
+                - &pnl_liabilities)
                 / &start_nw,
             roi_liquid: (&args.passive_income + unrealized_liquid)
                 / &start_liquid,

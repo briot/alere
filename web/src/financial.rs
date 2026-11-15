@@ -1,4 +1,5 @@
 use super::*;
+use alere_lib::transactions::Transaction;
 use serde::Deserialize;
 use std::collections::{BTreeSet, HashMap};
 
@@ -261,7 +262,66 @@ pub(super) fn ledger_json(
     let mut running = Decimal::ZERO;
     let mut running_shares = Decimal::ZERO;
     let mut rows = Vec::new();
-    for (index, transaction) in repository.transactions().iter().enumerate() {
+
+    enum LedgerEntrySource<'a> {
+        Real {
+            index: usize,
+            transaction: &'a Transaction,
+        },
+        Simulated {
+            id: String,
+            occ: usize,
+            transaction: Transaction,
+        },
+    }
+
+    let mut entries: Vec<LedgerEntrySource> = repository
+        .transactions()
+        .iter()
+        .enumerate()
+        .map(|(index, transaction)| LedgerEntrySource::Real {
+            index,
+            transaction,
+        })
+        .collect();
+
+    // MANU
+    //    for rt in repository.recurring_transactions().iter() {
+    //        let after_date = rt.schedule.last_payment.unwrap_or_else(|| {
+    //            rt.schedule
+    //                .start_date
+    //                .pred_opt()
+    //                .unwrap_or(rt.schedule.start_date)
+    //        });
+    //        let occurrences = rt.schedule.occurrences_between(after_date, maxdate);
+    //        for (occ_idx, date) in occurrences.into_iter().enumerate() {
+    //            let tx = rt.instantiate(date);
+    //            entries.push(LedgerEntrySource::Simulated {
+    //                id: format!("{}_{}", rt.id, occ_idx + 1),
+    //                occ: occ_idx + 1,
+    //                transaction: tx,
+    //            });
+    //        }
+    //    }
+
+    entries.sort_by_key(|e| match e {
+        LedgerEntrySource::Real { transaction, .. } => transaction.timestamp(),
+        LedgerEntrySource::Simulated { transaction, .. } => {
+            transaction.timestamp()
+        }
+    });
+
+    for entry in entries {
+        let (transaction, row_id, row_occ, is_recurring) = match &entry {
+            LedgerEntrySource::Real { index, transaction } => {
+                (*transaction, index.to_string(), 0, false)
+            }
+            LedgerEntrySource::Simulated {
+                id,
+                occ,
+                transaction,
+            } => (transaction, id.clone(), *occ, true),
+        };
         let splits = transaction.splits();
         let selected_splits = splits.iter().filter(|split| {
             account_ids.contains(&split.account.get_id().as_u16())
@@ -322,14 +382,14 @@ pub(super) fn ledger_json(
         running_shares += tx_shares;
         if selected_in_range {
             rows.push(json!({
-                "id": index.to_string(),
-                "occ": 0,
+                "id": row_id,
+                "occ": row_occ,
                 "date": date.format("%Y-%m-%d").to_string(),
                 "balance": running.to_string().parse::<f64>().unwrap_or(0.0),
                 "balanceShares": running_shares.to_string().parse::<f64>().unwrap_or(0.0),
                 "memo": transaction.memo().as_deref(),
                 "checknum": transaction.check_number(),
-                "recurring": false,
+                "recurring": is_recurring,
                 "splits": split_json,
             }));
         }

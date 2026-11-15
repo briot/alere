@@ -3,7 +3,7 @@ use crate::formatters::Formatter;
 use rust_decimal::Decimal;
 use std::collections::HashMap;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Operation {
     // The amount of the transaction, as seen on the bank statement.
     // This could be a number of shares when the account is a Stock account, for
