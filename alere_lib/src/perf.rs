@@ -18,12 +18,8 @@ pub struct Settings {
 struct PerfArgs {
     shares: MultiValue,
     invested: MultiValue,
+    current_value: MultiValue,
     realized: MultiValue,
-
-    // Equity can be computed two ways: if we have shares, this will be the
-    // total number of shares times the price.  But users might also simply
-    // track with some "unrealized" credits.
-    unrealized: MultiValue,
 
     first_tx: Option<DateTime<Local>>,
     cash_flows: Vec<(DateTime<Local>, Decimal)>,
@@ -177,10 +173,15 @@ impl Performance {
         let equity = if account.get_kind().is_stock() {
             prices.convert_multi_value(&args.shares, &end_date)
         } else {
-            &args.invested + &args.unrealized
+            prices.convert_multi_value(&args.current_value, &end_date)
         };
 
-        let shares = args.shares.iter().next().map(|v| v.amount);
+        let shares = args
+            .shares
+            .iter()
+            .next()
+            .filter(|v| !v.commodity.is_currency())
+            .map(|v| v.amount);
         let roi = (&equity + &args.realized) / &args.invested;
 
         let annualized_roi =
@@ -233,14 +234,26 @@ impl Performance {
             period_pnl: MultiValue::default(),
             average_cost: shares.map(|s| (&args.invested - &args.realized) / s),
             weighted_average: shares.map(|s| &args.invested / s),
-            price: args.shares.commodity().map(|c| {
-                prices.convert_multi_value(
-                    &MultiValue::new(Decimal::ONE, &c),
-                    &now,
-                )
-            }),
+            price: args
+                .shares
+                .commodity()
+                .filter(|c| !c.is_currency())
+                .map(|c| {
+                    prices.convert_multi_value(
+                        &MultiValue::new(Decimal::ONE, &c),
+                        &now,
+                    )
+                }),
             equity,
-            shares: args.shares,
+            shares: if args
+                .shares
+                .commodity()
+                .is_some_and(|commodity| commodity.is_currency())
+            {
+                MultiValue::default()
+            } else {
+                args.shares
+            },
             invested: args.invested,
             realized: args.realized,
         }
@@ -319,13 +332,14 @@ impl Performance {
 
                 for s in tx.splits().iter() {
                     if s.account == acc {
+                        // Track the account's actual balance independently of
+                        // the cash flows used to calculate invested value.
+                        args.current_value += s.operation.shares();
                         match &s.operation {
                             Operation::Credit(v) => {
                                 let v2 =
                                     prices.convert_multi_value(v, &s.post_ts);
-                                if is_unrealized {
-                                    args.unrealized += &v2;
-                                } else {
+                                if !is_unrealized {
                                     if let Some(val) = v2.iter().next() {
                                         args.cash_flows
                                             .push((s.post_ts, -val.amount));
