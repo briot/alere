@@ -74,6 +74,7 @@ pub enum WeekendAdjustment {
 struct KmmScheduleRow {
     name: Option<String>,
     schedule: RecurrenceSchedule,
+    last_payment: Option<NaiveDate>,
 }
 
 fn parse_occurrence(
@@ -682,10 +683,9 @@ impl KmyMoneyImporter {
                     },
                     auto_enter,
                 },
-                // last_payment: row.try_get::<NaiveDate, _>("lastPayment").ok(),
+                last_payment: row.try_get::<NaiveDate, _>("lastPayment").ok(),
                 // next_due: row.try_get::<NaiveDate, _>("nextPaymentDue").ok(),
             };
-            println!("found schedule {:?}", sched);
             schedules.insert(id, sched);
         }
 
@@ -1023,8 +1023,8 @@ impl KmyMoneyImporter {
         }
 
         for (id, (_comm, template)) in sched_tx.into_iter() {
-            let (name, schedule) = match schedules.remove(&id) {
-                Some(s) => (s.name, s.schedule),
+            let (name, schedule, last_payment) = match schedules.remove(&id) {
+                Some(s) => (s.name, s.schedule, s.last_payment),
                 None => (
                     None,
                     RecurrenceSchedule {
@@ -1034,17 +1034,15 @@ impl KmyMoneyImporter {
                         weekend_adjustment: Adjustment::ExactOrSkip,
                         auto_enter: false,
                     },
+                    None,
                 ),
             };
-            println!(
-                "MANU add recurring transaction {:?} {:?}",
-                name, schedule
-            );
             repo.add_recurring_transaction(RecurringTransaction {
                 id,
                 name,
                 schedule,
                 template,
+                last_payment,
             });
         }
         Ok(())

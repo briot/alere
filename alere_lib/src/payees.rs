@@ -27,7 +27,7 @@ impl PayeeCollection {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 struct PayeeDetails {
     name: String,
 }

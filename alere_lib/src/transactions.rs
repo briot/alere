@@ -1,5 +1,5 @@
 use crate::{
-    accounts::{Account, AccountId, AccountNameDepth},
+    accounts::{Account, AccountNameDepth},
     errors::AlrError,
     formatters::Formatter,
     multi_values::{MultiValue, Operation, Value},
@@ -7,14 +7,14 @@ use crate::{
     recurring::RecurringTransaction,
 };
 use anyhow::Result;
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Local, NaiveDate, TimeZone};
 use itertools::Itertools;
 use std::{
     ops::Deref,
     sync::{Arc, RwLock, RwLockReadGuard},
 };
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ReconcileKind {
     // A newly added transaction
     New,
@@ -62,7 +62,7 @@ pub struct TransactionArgs<'a> {
     //    pub scenario_id: Scenario,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct TransactionDetails {
     memo: Option<String>,
     check_number: Option<String>,
@@ -106,6 +106,23 @@ impl Transaction {
     #[must_use]
     pub fn new_with_default() -> Self {
         Transaction(Arc::new(RwLock::new(TransactionDetails::default())))
+    }
+
+    #[must_use]
+    pub fn new_from_template(template: &Transaction, date: NaiveDate) -> Self {
+        let mut details = template
+            .0
+            .read()
+            .expect("transaction lock poisoned")
+            .clone();
+        let ts = Local
+            .from_local_datetime(&date.and_hms_opt(0, 0, 0).unwrap())
+            .single()
+            .unwrap();
+        for split in &mut details.splits {
+            split.post_ts = ts;
+        }
+        Transaction(Arc::new(RwLock::new(details)))
     }
 
     /// Create a new split for this transaction
@@ -315,6 +332,20 @@ impl Transaction {
     }
 }
 
+// Order oldest date first
+impl PartialOrd for Transaction {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        let me = self.timestamp();
+        let oth = other.timestamp();
+        oth.partial_cmp(&me)
+    }
+}
+impl PartialEq for Transaction {
+    fn eq(&self, _other: &Self) -> bool {
+        false   //  MANU: plain wrong
+    }
+}
+
 #[derive(Default)]
 pub struct TransactionCollection {
     /// List of transactions, kept sorted
@@ -351,9 +382,19 @@ impl TransactionCollection {
         Ok(())
     }
 
-    /// Return all transactions, sorted by timestamp
-    pub fn iter(&self) -> impl Iterator<Item = &Transaction> {
+    /// Return all transactions, sorted by timestamp. Recurring transactions
+    /// are instantiated through today.
+    pub fn iter(&self) -> impl Iterator<Item = Transaction> + '_ {
         self.iter_with_filter(|_| true)
+    }
+
+    /// Return all transactions through the given date, including recurring
+    /// occurrences scheduled on or before that date.
+    pub fn iter_until(
+        &self,
+        through: NaiveDate,
+    ) -> impl Iterator<Item = Transaction> + '_ {
+        self.iter_with_filter_until(|_| true, through)
     }
 
     /// Return all transactions for which at least one split applies to the
@@ -361,11 +402,21 @@ impl TransactionCollection {
     pub fn iter_for_account(
         &self,
         account: &Account,
-    ) -> impl Iterator<Item = &Transaction> {
-        let id = account.get_id();
+    ) -> impl Iterator<Item = Transaction> + '_ {
         self.iter_with_filter(move |tr| {
-            tr.splits().iter().any(|s| s.account.get_id() == id)
+            tr.splits().iter().any(|s| s.account == *account)
         })
+    }
+
+    pub fn iter_for_account_until(
+        &self,
+        account: &Account,
+        through: NaiveDate,
+    ) -> impl Iterator<Item = Transaction> + '_ {
+        self.iter_with_filter_until(
+            move |tr| tr.splits().iter().any(|s| s.account == *account),
+            through,
+        )
     }
 
     /// Return all transactions matching the filter.
@@ -373,40 +424,38 @@ impl TransactionCollection {
     pub fn iter_with_filter(
         &self,
         filter: impl Fn(&Transaction) -> bool,
-    ) -> impl Iterator<Item = &Transaction> {
-        struct TransactionIter<'b, F> {
-            index: usize,
-            transactions: &'b Vec<Transaction>,
-            filter: F,
-        }
-        impl<'b, F> Iterator for TransactionIter<'b, F>
-        where
-            F: Fn(&Transaction) -> bool,
-        {
-            type Item = &'b Transaction;
+    ) -> impl Iterator<Item = Transaction> + '_ {
+        self.iter_with_filter_until(filter, Local::now().date_naive())
+    }
 
-            fn next(&mut self) -> Option<Self::Item> {
-                loop {
-                    let item = self.transactions.get(self.index);
-                    self.index += 1;
-                    let tr = item?;
-                    if (self.filter)(tr) {
-                        return item;
-                    }
+    pub fn iter_with_filter_until(
+        &self,
+        filter: impl Fn(&Transaction) -> bool,
+        through: NaiveDate,
+    ) -> impl Iterator<Item = Transaction> + '_ {
+        let mut transactions: Vec<_> = self.tx.iter().cloned().collect();
+
+        for recurring in &self.recurring_transactions {
+            let mut after = recurring.last_payment.unwrap_or(NaiveDate::MIN);
+            while let Some((date, transaction)) = recurring.next_occurrence(after)
+            {
+                if date > through {
+                    break;
                 }
+                transactions.push(transaction);
+                after = date;
             }
         }
 
-        TransactionIter {
-            index: 0,
-            transactions: &self.tx,
-            filter,
-        }
+        transactions.retain(|transaction| filter(transaction));
+        transactions.sort_by_key(Transaction::timestamp);
+        transactions.into_iter()
     }
 }
 
 /// GnuCash and Kmymoney call these splits.
 /// Beancount and Ledger call these postings.
+#[derive(Clone)]
 pub struct Split {
     // Which account is impacted bu this split.
     pub account: Account,

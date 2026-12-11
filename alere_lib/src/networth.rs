@@ -258,6 +258,12 @@ impl Networth {
             .collect::<Result<Vec<TimeInterval>>>()?;
 
         let col_count = intervals.len();
+        let through = intervals
+            .iter()
+            .filter_map(|interval| interval.intv.upper())
+            .map(|upper| upper.date_naive())
+            .max()
+            .unwrap_or_else(|| now.date_naive());
         let mut market = repo.market_prices(settings.commodity.clone());
         let mut result = Networth {
             settings,
@@ -295,7 +301,10 @@ impl Networth {
             //  ??? We could just iterate over all transactions and apply
             //  splits to corresponding accounts.
 
-            for tx in repo.transactions.iter_for_account(&acc) {
+            for tx in repo
+                .transactions
+                .iter_for_account_until(&acc, through)
+            {
                 for s in tx.splits().iter() {
                     if s.account == acc {
                         for (intv, r) in result.intervals.iter().zip(&mut row.0)

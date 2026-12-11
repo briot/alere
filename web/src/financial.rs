@@ -263,65 +263,23 @@ pub(super) fn ledger_json(
     let mut running_shares = Decimal::ZERO;
     let mut rows = Vec::new();
 
-    enum LedgerEntrySource<'a> {
-        Real {
-            index: usize,
-            transaction: &'a Transaction,
-        },
-        Simulated {
-            id: String,
-            occ: usize,
-            transaction: Transaction,
-        },
+    struct LedgerEntrySource {
+        index: usize,
+        transaction: Transaction,
     }
 
     let mut entries: Vec<LedgerEntrySource> = repository
         .transactions()
-        .iter()
+        .iter_until(maxdate) // includes recurring transactions through the range
         .enumerate()
-        .map(|(index, transaction)| LedgerEntrySource::Real {
-            index,
-            transaction,
-        })
+        .map(|(index, transaction)| LedgerEntrySource { index, transaction })
         .collect();
 
-    // MANU
-    //    for rt in repository.recurring_transactions().iter() {
-    //        let after_date = rt.schedule.last_payment.unwrap_or_else(|| {
-    //            rt.schedule
-    //                .start_date
-    //                .pred_opt()
-    //                .unwrap_or(rt.schedule.start_date)
-    //        });
-    //        let occurrences = rt.schedule.occurrences_between(after_date, maxdate);
-    //        for (occ_idx, date) in occurrences.into_iter().enumerate() {
-    //            let tx = rt.instantiate(date);
-    //            entries.push(LedgerEntrySource::Simulated {
-    //                id: format!("{}_{}", rt.id, occ_idx + 1),
-    //                occ: occ_idx + 1,
-    //                transaction: tx,
-    //            });
-    //        }
-    //    }
-
-    entries.sort_by_key(|e| match e {
-        LedgerEntrySource::Real { transaction, .. } => transaction.timestamp(),
-        LedgerEntrySource::Simulated { transaction, .. } => {
-            transaction.timestamp()
-        }
-    });
+    entries.sort_by_key(|e| e.transaction.timestamp());
 
     for entry in entries {
-        let (transaction, row_id, row_occ, is_recurring) = match &entry {
-            LedgerEntrySource::Real { index, transaction } => {
-                (*transaction, index.to_string(), 0, false)
-            }
-            LedgerEntrySource::Simulated {
-                id,
-                occ,
-                transaction,
-            } => (transaction, id.clone(), *occ, true),
-        };
+        let (transaction, row_id, row_occ, is_recurring) =
+            (entry.transaction, entry.index.to_string(), 0, false);
         let splits = transaction.splits();
         let selected_splits = splits.iter().filter(|split| {
             account_ids.contains(&split.account.get_id().as_u16())
@@ -720,7 +678,10 @@ pub(super) fn quotes_json(
             .iter()
             .find(|account| account.get_id() == performance.account.get_id())
             .unwrap();
-        let transactions: Vec<_> = account.iter_transactions().collect();
+        let transactions: Vec<_> = repository
+            .transactions()
+            .iter_for_account_until(&account, end_at.date_naive())
+            .collect();
         let oldest = transactions.iter().map(|tx| tx.timestamp()).min();
         let most_recent = transactions.iter().map(|tx| tx.timestamp()).max();
         let mut timestamps = BTreeSet::from([start_at, end_at]);
@@ -935,13 +896,15 @@ pub(super) fn price_history_json(
         return Ok(json!([]));
     };
     let mut origins = std::collections::BTreeMap::<u32, Commodity>::new();
-    account.for_each_split(|split| {
-        for value in split.operation.shares().iter() {
-            origins
-                .entry(value.commodity.get_id().as_u32())
-                .or_insert(value.commodity);
+    for transaction in repository.transactions().iter_for_account(&account) {
+        for split in transaction.splits().iter() {
+            for value in split.operation.shares().iter() {
+                origins
+                    .entry(value.commodity.get_id().as_u32())
+                    .or_insert(value.commodity);
+            }
         }
-    });
+    }
     let mut rows = origins.values().flat_map(|origin| {
         repository.prices().history(origin, &currency).iter().map(|price| json!({
             "date": price.timestamp.format("%Y-%m-%d").to_string(),

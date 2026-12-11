@@ -55,7 +55,10 @@ where
     F: FnMut(u16, String, bool, Decimal),
 {
     let mut prices = repository.market_prices(Some(currency.clone()));
-    for transaction in repository.transactions().iter() {
+    for transaction in repository
+        .transactions()
+        .iter_until(maxdate)
+    {
         for split in transaction.splits().iter() {
             let kind = split.account.get_kind();
             let date = split.post_ts.date_naive();
@@ -348,7 +351,12 @@ impl Metrics {
             };
             let mut args = MetricsArgs::default();
 
-            for tx in repo.transactions.iter() {
+            let through = interval
+                .intv
+                .upper()
+                .expect("bounded interval")
+                .date_naive();
+            for tx in repo.transactions.iter_until(through) {
                 for s in tx.splits().iter() {
                     let kind = s.account.get_kind();
                     if kind.is_unrealized() {

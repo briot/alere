@@ -366,6 +366,7 @@ pub struct RecurringTransaction {
     pub name: Option<String>,
     pub schedule: RecurrenceSchedule,
     pub template: Transaction,
+    pub last_payment: Option<NaiveDate>,
 }
 
 impl RecurringTransaction {
@@ -392,6 +393,18 @@ impl RecurringTransaction {
             );
         }
         tx
+    }
+
+    #[must_use]
+    pub fn next_occurrence(
+        &self,
+        after: NaiveDate,
+    ) -> Option<(NaiveDate, Transaction)> {
+        let next_date = self.schedule.next_occurrence(after)?;
+        Some((
+            next_date,
+            Transaction::new_from_template(&self.template, next_date),
+        ))
     }
 }
 
