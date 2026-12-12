@@ -20,6 +20,7 @@ struct PerfArgs {
     invested: MultiValue,
     current_value: MultiValue,
     realized: MultiValue,
+    realized_in_value: MultiValue,
 
     first_tx: Option<DateTime<Local>>,
     cash_flows: Vec<(DateTime<Local>, Decimal)>,
@@ -182,7 +183,10 @@ impl Performance {
             .next()
             .filter(|v| !v.commodity.is_currency())
             .map(|v| v.amount);
-        let roi = (&equity + &args.realized) / &args.invested;
+        // Income retained in the account already appears in equity. Keep it
+        // in the realized column, while excluding it from return totals.
+        let realized_for_return = &args.realized - &args.realized_in_value;
+        let roi = (&equity + &realized_for_return) / &args.invested;
 
         let annualized_roi =
             if let (Some(r), Some(first)) = (roi, args.first_tx) {
@@ -230,7 +234,7 @@ impl Performance {
             period_roi: None,
             annualized_roi,
             irr,
-            pnl: &equity - &args.invested + &args.realized,
+            pnl: &equity - &args.invested + &realized_for_return,
             period_pnl: MultiValue::default(),
             average_cost: shares.map(|s| (&args.invested - &args.realized) / s),
             weighted_average: shares.map(|s| &args.invested / s),
@@ -303,8 +307,10 @@ impl Performance {
                 }
 
                 let mut external_amount = MultiValue::zero();
+                let mut passive_income = MultiValue::zero();
                 let mut internal_unrealized = MultiValue::zero();
                 let mut is_unrealized = false;
+                let mut passive_income_counted = false;
                 for s in tx.splits().iter() {
                     if s.account != acc {
                         match &s.operation {
@@ -312,6 +318,10 @@ impl Performance {
                                 if s.account.get_kind().is_unrealized() {
                                     is_unrealized = true;
                                     internal_unrealized += v;
+                                } else if s.account.get_kind().is_passive_income() {
+                                    // Income accounts are represented with the
+                                    // opposite sign to the cash received.
+                                    passive_income -= v;
                                 } else if !s.account.get_kind().is_user() {
                                     external_amount -= v;
                                 }
@@ -324,6 +334,8 @@ impl Performance {
                                 if s.account.get_kind().is_unrealized() {
                                     is_unrealized = true;
                                     internal_unrealized += qty;
+                                } else if s.account.get_kind().is_passive_income() {
+                                    passive_income -= qty;
                                 } else if !s.account.get_kind().is_user() {
                                     external_amount -= qty;
                                 }
@@ -342,11 +354,27 @@ impl Performance {
                         // Track the account's actual balance independently of
                         // the cash flows used to calculate invested value.
                         args.current_value += s.operation.shares();
+                        if !passive_income.is_zero() && !passive_income_counted {
+                            let income = prices.convert_multi_value(
+                                &passive_income,
+                                &s.post_ts,
+                            );
+                            args.realized += &income;
+                            if matches!(&s.operation, Operation::Credit(_)) {
+                                args.realized_in_value += &income;
+                            } else if let Some(value) = income.iter().next() {
+                                // The income is paid out or reinvested through
+                                // another split, so it is an IRR cash flow.
+                                args.cash_flows
+                                    .push((s.post_ts, value.amount));
+                            }
+                            passive_income_counted = true;
+                        }
                         match &s.operation {
                             Operation::Credit(v) => {
                                 let v2 =
                                     prices.convert_multi_value(v, &s.post_ts);
-                                if !is_unrealized {
+                                if !is_unrealized && passive_income.is_zero() {
                                     if let Some(val) = v2.iter().next() {
                                         args.cash_flows
                                             .push((s.post_ts, -val.amount));
