@@ -301,10 +301,7 @@ impl Networth {
             //  ??? We could just iterate over all transactions and apply
             //  splits to corresponding accounts.
 
-            for tx in repo
-                .transactions
-                .iter_for_account_until(&acc, through)
-            {
+            for tx in repo.transactions.iter_for_account_until(&acc, through) {
                 for s in tx.splits().iter() {
                     if s.account == acc {
                         for (intv, r) in result.intervals.iter().zip(&mut row.0)

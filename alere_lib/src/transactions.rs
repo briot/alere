@@ -10,6 +10,8 @@ use anyhow::Result;
 use chrono::{DateTime, Local, NaiveDate, TimeZone};
 use itertools::Itertools;
 use std::{
+    cmp::Ordering,
+    collections::BinaryHeap,
     ops::Deref,
     sync::{Arc, RwLock, RwLockReadGuard},
 };
@@ -342,7 +344,7 @@ impl PartialOrd for Transaction {
 }
 impl PartialEq for Transaction {
     fn eq(&self, _other: &Self) -> bool {
-        false   //  MANU: plain wrong
+        false //  MANU: plain wrong
     }
 }
 
@@ -399,20 +401,20 @@ impl TransactionCollection {
 
     /// Return all transactions for which at least one split applies to the
     /// account.  They are not sorted.
-    pub fn iter_for_account(
-        &self,
-        account: &Account,
-    ) -> impl Iterator<Item = Transaction> + '_ {
+    pub fn iter_for_account<'a>(
+        &'a self,
+        account: &'a Account,
+    ) -> impl Iterator<Item = Transaction> + 'a {
         self.iter_with_filter(move |tr| {
             tr.splits().iter().any(|s| s.account == *account)
         })
     }
 
-    pub fn iter_for_account_until(
-        &self,
-        account: &Account,
+    pub fn iter_for_account_until<'a>(
+        &'a self,
+        account: &'a Account,
         through: NaiveDate,
-    ) -> impl Iterator<Item = Transaction> + '_ {
+    ) -> impl Iterator<Item = Transaction> + 'a {
         self.iter_with_filter_until(
             move |tr| tr.splits().iter().any(|s| s.account == *account),
             through,
@@ -421,35 +423,132 @@ impl TransactionCollection {
 
     /// Return all transactions matching the filter.
     /// They are not sorted
-    pub fn iter_with_filter(
-        &self,
-        filter: impl Fn(&Transaction) -> bool,
-    ) -> impl Iterator<Item = Transaction> + '_ {
+    pub fn iter_with_filter<'a>(
+        &'a self,
+        filter: impl Fn(&Transaction) -> bool + 'a,
+    ) -> impl Iterator<Item = Transaction> + 'a {
         self.iter_with_filter_until(filter, Local::now().date_naive())
     }
 
-    pub fn iter_with_filter_until(
-        &self,
-        filter: impl Fn(&Transaction) -> bool,
+    pub fn iter_with_filter_until<'a>(
+        &'a self,
+        filter: impl Fn(&Transaction) -> bool + 'a,
         through: NaiveDate,
-    ) -> impl Iterator<Item = Transaction> + '_ {
-        let mut transactions: Vec<_> = self.tx.iter().cloned().collect();
+    ) -> impl Iterator<Item = Transaction> + 'a {
+        TransactionIter::new(self, filter, through)
+    }
+}
 
-        for recurring in &self.recurring_transactions {
-            let mut after = recurring.last_payment.unwrap_or(NaiveDate::MIN);
-            while let Some((date, transaction)) = recurring.next_occurrence(after)
-            {
-                if date > through {
-                    break;
-                }
-                transactions.push(transaction);
-                after = date;
+/// A heap entry for one pending recurring occurrence. `BinaryHeap` is a max
+/// heap, so the ordering is reversed to return the earliest timestamp first.
+struct PendingOccurrence {
+    timestamp: DateTime<Local>,
+    recurring_index: usize,
+    date: NaiveDate,
+    transaction: Transaction,
+}
+
+impl PartialEq for PendingOccurrence {
+    fn eq(&self, other: &Self) -> bool {
+        self.timestamp == other.timestamp
+            && self.recurring_index == other.recurring_index
+    }
+}
+impl Eq for PendingOccurrence {}
+impl PartialOrd for PendingOccurrence {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for PendingOccurrence {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .timestamp
+            .cmp(&self.timestamp)
+            .then_with(|| other.recurring_index.cmp(&self.recurring_index))
+    }
+}
+
+struct TransactionIter<'a, F> {
+    stored: std::iter::Peekable<std::slice::Iter<'a, Transaction>>,
+    recurring: &'a [RecurringTransaction],
+    pending: BinaryHeap<PendingOccurrence>,
+    filter: F,
+    through: NaiveDate,
+}
+
+impl<'a, F> TransactionIter<'a, F>
+where
+    F: Fn(&Transaction) -> bool,
+{
+    fn new(
+        collection: &'a TransactionCollection,
+        filter: F,
+        through: NaiveDate,
+    ) -> Self {
+        let recurring = &collection.recurring_transactions;
+        let mut iter = Self {
+            stored: collection.tx.iter().peekable(),
+            recurring,
+            pending: BinaryHeap::new(),
+            filter,
+            through,
+        };
+        for index in 0..recurring.len() {
+            iter.advance_recurring(
+                index,
+                recurring[index].last_payment.unwrap_or(NaiveDate::MIN),
+            );
+        }
+        iter
+    }
+
+    fn advance_recurring(&mut self, index: usize, after: NaiveDate) {
+        if let Some((date, transaction)) =
+            self.recurring[index].next_occurrence(after)
+        {
+            if date <= self.through {
+                self.pending.push(PendingOccurrence {
+                    timestamp: transaction.timestamp(),
+                    recurring_index: index,
+                    date,
+                    transaction,
+                });
             }
         }
+    }
+}
 
-        transactions.retain(|transaction| filter(transaction));
-        transactions.sort_by_key(Transaction::timestamp);
-        transactions.into_iter()
+impl<F> Iterator for TransactionIter<'_, F>
+where
+    F: Fn(&Transaction) -> bool,
+{
+    type Item = Transaction;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let take_stored = match (self.stored.peek(), self.pending.peek()) {
+                (Some(stored), Some(pending)) => {
+                    stored.timestamp() <= pending.timestamp
+                }
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => return None,
+            };
+            let transaction = if take_stored {
+                (*self.stored.next()?).clone()
+            } else {
+                let occurrence = self.pending.pop()?;
+                self.advance_recurring(
+                    occurrence.recurring_index,
+                    occurrence.date,
+                );
+                occurrence.transaction
+            };
+            if (self.filter)(&transaction) {
+                return Some(transaction);
+            }
+        }
     }
 }
 

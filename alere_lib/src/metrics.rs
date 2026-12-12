@@ -55,10 +55,7 @@ where
     F: FnMut(u16, String, bool, Decimal),
 {
     let mut prices = repository.market_prices(Some(currency.clone()));
-    for transaction in repository
-        .transactions()
-        .iter_until(maxdate)
-    {
+    for transaction in repository.transactions().iter_until(maxdate) {
         for split in transaction.splits().iter() {
             let kind = split.account.get_kind();
             let date = split.post_ts.date_naive();

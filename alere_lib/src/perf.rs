@@ -238,16 +238,14 @@ impl Performance {
             period_pnl: MultiValue::default(),
             average_cost: shares.map(|s| (&args.invested - &args.realized) / s),
             weighted_average: shares.map(|s| &args.invested / s),
-            price: args
-                .shares
-                .commodity()
-                .filter(|c| !c.is_currency())
-                .map(|c| {
+            price: args.shares.commodity().filter(|c| !c.is_currency()).map(
+                |c| {
                     prices.convert_multi_value(
                         &MultiValue::new(Decimal::ONE, &c),
                         &now,
                     )
-                }),
+                },
+            ),
             equity,
             shares: if args
                 .shares
@@ -318,7 +316,11 @@ impl Performance {
                                 if s.account.get_kind().is_unrealized() {
                                     is_unrealized = true;
                                     internal_unrealized += v;
-                                } else if s.account.get_kind().is_passive_income() {
+                                } else if s
+                                    .account
+                                    .get_kind()
+                                    .is_passive_income()
+                                {
                                     // Income accounts are represented with the
                                     // opposite sign to the cash received.
                                     passive_income -= v;
@@ -334,7 +336,11 @@ impl Performance {
                                 if s.account.get_kind().is_unrealized() {
                                     is_unrealized = true;
                                     internal_unrealized += qty;
-                                } else if s.account.get_kind().is_passive_income() {
+                                } else if s
+                                    .account
+                                    .get_kind()
+                                    .is_passive_income()
+                                {
                                     passive_income -= qty;
                                 } else if !s.account.get_kind().is_user() {
                                     external_amount -= qty;
@@ -354,7 +360,8 @@ impl Performance {
                         // Track the account's actual balance independently of
                         // the cash flows used to calculate invested value.
                         args.current_value += s.operation.shares();
-                        if !passive_income.is_zero() && !passive_income_counted {
+                        if !passive_income.is_zero() && !passive_income_counted
+                        {
                             let income = prices.convert_multi_value(
                                 &passive_income,
                                 &s.post_ts,
@@ -365,8 +372,7 @@ impl Performance {
                             } else if let Some(value) = income.iter().next() {
                                 // The income is paid out or reinvested through
                                 // another split, so it is an IRR cash flow.
-                                args.cash_flows
-                                    .push((s.post_ts, value.amount));
+                                args.cash_flows.push((s.post_ts, value.amount));
                             }
                             passive_income_counted = true;
                         }
