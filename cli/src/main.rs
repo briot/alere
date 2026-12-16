@@ -37,7 +37,7 @@ use std::path::Path;
 /// Export all transaction to hledger format
 fn export_hledger(repo: &mut Repository, output: &Path) -> Result<()> {
     let format = Formatter {
-        quote_symbol: SymbolQuote::QuotedNameIfSpecial,
+        quote_symbol: SymbolQuote::QuotedSymbolAlways,
         zero: Zero::Replace("0"),
         //  separators: Separators::None,
         ..Formatter::default()
