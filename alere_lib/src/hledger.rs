@@ -93,11 +93,23 @@ impl Exporter for Hledger {
                     }
                     Operation::BuyAmount { qty, amount } => {
                         buf.write_all(qty.display(format).as_bytes())?;
+                        if qty.amount.is_sign_positive() {
+                            buf.write_all(
+                                format!(" {{{}}}", split.post_ts.date_naive())
+                                    .as_bytes(),
+                            )?;
+                        }
                         buf.write_all(b" @@ ")?;
                         buf.write_all(amount.abs().display(format).as_bytes())?;
                     }
                     Operation::BuyPrice { qty, price } => {
                         buf.write_all(qty.display(format).as_bytes())?;
+                        if qty.amount.is_sign_positive() {
+                            buf.write_all(
+                                format!(" {{{}}}", split.post_ts.date_naive())
+                                    .as_bytes(),
+                            )?;
+                        }
                         buf.write_all(b" @ ")?;
                         buf.write_all(price.display(format).as_bytes())?;
                     }
@@ -106,6 +118,10 @@ impl Exporter for Hledger {
                     }
                     Operation::Reinvest { shares, amount } => {
                         buf.write_all(shares.display(format).as_bytes())?;
+                        buf.write_all(
+                            format!(" {{{}}}", split.post_ts.date_naive())
+                                .as_bytes(),
+                        )?;
                         buf.write_all(b" @@ ")?;
                         buf.write_all(amount.display(format).as_bytes())?;
                         buf.write_all(b"  ; reinvest")?;
@@ -113,9 +129,9 @@ impl Exporter for Hledger {
                     Operation::Dividend => {
                         buf.write_all(b" ; dividend")?;
                     }
-                    Operation::Split { .. } => {
-                        // For now, sell every shares, then buy them back at
-                        // the new price.
+                    Operation::Split { ratio, commodity } => {
+                        // hledger represents a split as a disposal and
+                        // reacquisition at the existing total cost basis.
 
                         // ??? Inefficient, we should have a way to move
                         // forward in time rather than restart from start at
@@ -123,20 +139,74 @@ impl Exporter for Hledger {
                         // not be fully ordered.
 
                         let mut total = MultiValue::zero();
+                        let mut basis = MultiValue::zero();
+                        let mut lot_date = split.post_ts.date_naive();
+                        let mut found_lot_date = false;
 
                         for tx in
                             repo.transactions.iter_for_account(&split.account)
                         {
                             for s in tx.splits().iter() {
-                                //  Do not apply split itself
-                                if s.post_ts < split.post_ts {
+                                // Only this account's postings contribute to
+                                // its position; counterpart cash postings do
+                                // not.
+                                if s.account == split.account
+                                    && s.post_ts < split.post_ts
+                                {
                                     total.apply(&s.operation);
+                                    let (qty, cost) = match &s.operation {
+                                        Operation::BuyAmount { qty, amount } =>
+                                            (Some(qty), Some(amount.clone())),
+                                        Operation::BuyPrice { qty, price } => (
+                                            Some(qty),
+                                            Some(Value {
+                                                amount: qty.amount * price.amount,
+                                                commodity: price.commodity.clone(),
+                                            }),
+                                        ),
+                                        Operation::Reinvest { .. } => (None, None),
+                                        _ => (None, None),
+                                    };
+                                    if let (Some(qty), Some(cost)) = (qty, cost) {
+                                        if qty.commodity == *commodity
+                                            && qty.amount.is_sign_positive()
+                                        {
+                                            if !found_lot_date {
+                                                lot_date = s.post_ts.date_naive();
+                                                found_lot_date = true;
+                                            }
+                                            basis += &cost;
+                                        }
+                                    }
                                 }
                             }
                         }
 
-                        buf.write_all((-&total).display(format).as_bytes())?;
-                        buf.write_all(b"  @ 0 ;  split\n   ")?;
+                        let before = total.clone();
+                        let old_qty = before
+                            .iter()
+                            .find(|v| v.commodity == *commodity)
+                            .unwrap_or_else(|| Value::zero(commodity));
+                        let mut positive_basis = MultiValue::zero();
+                        for value in basis.iter() {
+                            positive_basis += value.abs();
+                        }
+                        let basis = positive_basis;
+                        let new_qty = Value {
+                            amount: old_qty.amount * ratio,
+                            commodity: commodity.clone(),
+                        };
+
+                        buf.write_all((-&old_qty).display(format).as_bytes())?;
+                        if !basis.is_zero() {
+                            let cost = format!(
+                                " {{{}}} @@ {}",
+                                lot_date,
+                                basis.display(format)
+                            );
+                            buf.write_all(cost.as_bytes())?;
+                        }
+                        buf.write_all(b"  ; split\n   ")?;
                         buf.write_all(
                             split
                                 .account
@@ -144,9 +214,15 @@ impl Exporter for Hledger {
                                 .as_bytes(),
                         )?;
                         buf.write_all(b"  ")?;
-                        total.apply(&split.operation);
-                        buf.write_all(total.display(format).as_bytes())?;
-                        buf.write_all(b" @ 0 ")?;
+                        buf.write_all(new_qty.display(format).as_bytes())?;
+                        if !basis.is_zero() {
+                            let cost = format!(
+                                " {{{}}} @@ {}",
+                                lot_date,
+                                basis.display(format)
+                            );
+                            buf.write_all(cost.as_bytes())?;
+                        }
                     }
                 }
                 buf.write_all(b"\n")?;
