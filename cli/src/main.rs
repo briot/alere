@@ -45,15 +45,28 @@ fn export_hledger(repo: &mut Repository, output: &Path) -> Result<()> {
 
     let mut hledger = Hledger {
         export_reconciliation: false,
+        year_filter: None,
+        export_prices: true,
         assertions: alere_lib::hledger::AssertionMode::AtTime(vec![
             Instant::Now,
         ]),
     };
-    hledger.export_file(repo, output, &format)?;
+    let is_directory =
+        output.is_dir() || (!output.exists() && output.extension().is_none());
+    if is_directory {
+        hledger.export_directory(repo, output, &format)?;
+    } else {
+        hledger.export_file(repo, output, &format)?;
+    }
+    let journal = if is_directory {
+        output.join("hledger.journal")
+    } else {
+        output.to_path_buf()
+    };
     println!(
         "Run
 hledger -f {} bal --value=end,€ --end=today --tree Asset Liability",
-        output.display()
+        journal.display()
     );
 
     Ok(())

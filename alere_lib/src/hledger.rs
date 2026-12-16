@@ -6,9 +6,10 @@ use crate::times::{Instant, Intv};
 use crate::tree_keys::Key;
 use crate::{accounts::AccountNameDepth, formatters::Formatter};
 use anyhow::Result;
-use chrono::Local;
+use chrono::{Datelike, Local};
 use itertools::min;
 use rust_decimal::Decimal;
+use std::fs;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -31,9 +32,90 @@ pub enum AssertionMode {
 pub struct Hledger {
     pub export_reconciliation: bool,
     pub assertions: AssertionMode,
+    pub year_filter: Option<i32>,
+    pub export_prices: bool,
 }
 
 impl Hledger {}
+
+impl Hledger {
+    /// Export a directory containing one journal and one price file per year,
+    /// plus a top-level journal that includes them all.
+    pub fn export_directory(
+        &mut self,
+        repo: &Repository,
+        directory: &Path,
+        format: &Formatter,
+    ) -> Result<()> {
+        fs::create_dir_all(directory)?;
+        let mut years = std::collections::BTreeSet::new();
+        for tx in repo.transactions.iter() {
+            if let Some(split) = tx.splits().iter().next() {
+                years.insert(split.post_ts.year());
+            }
+        }
+        for prices in repo.prices.prices.values() {
+            years.extend(prices.iter().map(|p| p.timestamp.year()));
+        }
+        let mut global =
+            BufWriter::new(File::create(directory.join("hledger.journal"))?);
+        let last_year = years.last().copied();
+        for year in years {
+            let journal_name = format!("{year}.journal");
+            let price_name = format!("{year}.prices.journal");
+            let journal_path = directory.join(&journal_name);
+            self.export_year(
+                repo,
+                &journal_path,
+                format,
+                year,
+                Some(year) == last_year,
+            )?;
+            let mut prices =
+                BufWriter::new(File::create(directory.join(&price_name))?);
+            for ((from, to), entries) in &repo.prices.prices {
+                for p in entries.iter().filter(|p| p.timestamp.year() == year) {
+                    writeln!(
+                        prices,
+                        "P {} {} {} {}",
+                        p.timestamp.date_naive(),
+                        format.display_symbol(from),
+                        p.price,
+                        format.display_symbol(to)
+                    )?;
+                }
+            }
+            writeln!(global, "include {journal_name}")?;
+            writeln!(global, "include {price_name}")?;
+        }
+        global.flush()?;
+        Ok(())
+    }
+
+    fn export_year(
+        &mut self,
+        repo: &Repository,
+        path: &Path,
+        format: &Formatter,
+        year: i32,
+        with_assertions: bool,
+    ) -> Result<()> {
+        self.year_filter = Some(year);
+        self.export_prices = false;
+        let assertions = if with_assertions {
+            None
+        } else {
+            Some(std::mem::replace(&mut self.assertions, AssertionMode::None))
+        };
+        let result = self.export_file(repo, path, format);
+        if let Some(assertions) = assertions {
+            self.assertions = assertions;
+        }
+        self.year_filter = None;
+        self.export_prices = true;
+        result
+    }
+}
 
 impl Exporter for Hledger {
     fn export_file(
@@ -60,6 +142,10 @@ impl Exporter for Hledger {
 
         for tx in repo.transactions.iter() {
             let ts = min(tx.splits().iter().map(|s| s.post_ts)).unwrap();
+
+            if self.year_filter.is_some_and(|year| ts.year() != year) {
+                continue;
+            }
 
             //  Do not output future/scheduled transactions.  This breaks
             //  assertions in ledger (though hledger is happy with them)
@@ -155,24 +241,33 @@ impl Exporter for Hledger {
                                 {
                                     total.apply(&s.operation);
                                     let (qty, cost) = match &s.operation {
-                                        Operation::BuyAmount { qty, amount } =>
-                                            (Some(qty), Some(amount.clone())),
+                                        Operation::BuyAmount {
+                                            qty,
+                                            amount,
+                                        } => (Some(qty), Some(amount.clone())),
                                         Operation::BuyPrice { qty, price } => (
                                             Some(qty),
                                             Some(Value {
-                                                amount: qty.amount * price.amount,
-                                                commodity: price.commodity.clone(),
+                                                amount: qty.amount
+                                                    * price.amount,
+                                                commodity: price
+                                                    .commodity
+                                                    .clone(),
                                             }),
                                         ),
-                                        Operation::Reinvest { .. } => (None, None),
+                                        Operation::Reinvest { .. } => {
+                                            (None, None)
+                                        }
                                         _ => (None, None),
                                     };
-                                    if let (Some(qty), Some(cost)) = (qty, cost) {
+                                    if let (Some(qty), Some(cost)) = (qty, cost)
+                                    {
                                         if qty.commodity == *commodity
                                             && qty.amount.is_sign_positive()
                                         {
                                             if !found_lot_date {
-                                                lot_date = s.post_ts.date_naive();
+                                                lot_date =
+                                                    s.post_ts.date_naive();
                                                 found_lot_date = true;
                                             }
                                             basis += &cost;
@@ -319,16 +414,23 @@ impl Exporter for Hledger {
             }
         }
 
-        for ((from, to), pr) in &repo.prices.prices {
-            for p in pr {
-                buf.write_all(b"P ")?;
-                buf.write_all(p.timestamp.date_naive().to_string().as_bytes())?;
-                buf.write_all(b" ")?;
-                buf.write_all(format.display_symbol(from).as_bytes())?;
-                buf.write_all(b" ")?;
-                buf.write_all(p.price.to_string().as_bytes())?;
-                buf.write_all(format.display_symbol(to).as_bytes())?;
-                buf.write_all(b"\n")?;
+        if self.export_prices {
+            for ((from, to), pr) in &repo.prices.prices {
+                for p in pr.iter().filter(|p| {
+                    self.year_filter
+                        .is_none_or(|year| p.timestamp.year() == year)
+                }) {
+                    buf.write_all(b"P ")?;
+                    buf.write_all(
+                        p.timestamp.date_naive().to_string().as_bytes(),
+                    )?;
+                    buf.write_all(b" ")?;
+                    buf.write_all(format.display_symbol(from).as_bytes())?;
+                    buf.write_all(b" ")?;
+                    buf.write_all(p.price.to_string().as_bytes())?;
+                    buf.write_all(format.display_symbol(to).as_bytes())?;
+                    buf.write_all(b"\n")?;
+                }
             }
         }
 
