@@ -106,7 +106,23 @@ impl Hledger {
     ) -> Result<()> {
         for com in repo.commodities.iter_commodities() {
             buf.write_all(b"commodity ")?;
-            buf.write_all(format.display_symbol(com).as_bytes())?;
+            let symbol = format.display_symbol(com);
+            buf.write_all(symbol.as_bytes())?;
+            if com.is_currency() {
+                let aliases = [com.get_name(), com.get_symbol()]
+                    .into_iter()
+                    .filter(|alias| alias != &symbol)
+                    .collect::<Vec<_>>();
+                if !aliases.is_empty() {
+                    buf.write_all(b"  ; ")?;
+                    for (i, alias) in aliases.iter().enumerate() {
+                        if i > 0 {
+                            buf.write_all(b", ")?;
+                        }
+                        write!(buf, "alias: {}", quote_hledger_string(alias))?;
+                    }
+                }
+            }
             buf.write_all(b"\n   format ")?;
             let v = Value {
                 commodity: com.clone(),
@@ -141,6 +157,10 @@ impl Hledger {
         self.export_prices = true;
         result
     }
+}
+
+fn quote_hledger_string(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 impl Exporter for Hledger {

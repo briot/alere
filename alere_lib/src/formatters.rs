@@ -7,6 +7,7 @@ pub enum SymbolQuote {
     #[default]
     UnquotedSymbol, // e.g. $   Will be displayed before or after the value
     UnquotedName,          // The name of the commodity (e.g. USD)
+    QuotedIsoCodeIfSpecial, // A currency's ISO code, or its name for other commodities
     QuotedNameIfSpecial,   //  only if it contains spaces, starts with digit,...
     QuotedNameAlways,      // e.g.  "USD" or "US Dollars"
     QuotedSymbolIfSpecial, //  only if it contains spaces, starts with digit,...
@@ -123,6 +124,18 @@ impl Formatter {
             }
             SymbolQuote::UnquotedName => {
                 into.push_str(&commodity.get_name());
+            }
+            SymbolQuote::QuotedIsoCodeIfSpecial => {
+                let name = commodity
+                    .get_quote_symbol()
+                    .unwrap_or_else(|| commodity.get_name());
+                if name.chars().all(char::is_alphabetic) {
+                    into.push_str(&name);
+                } else {
+                    into.push('"');
+                    into.push_str(&name);
+                    into.push('"');
+                }
             }
             SymbolQuote::QuotedSymbolIfSpecial => {
                 let symbol = &commodity.get_symbol();
