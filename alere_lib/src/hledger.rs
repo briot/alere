@@ -48,6 +48,11 @@ impl Hledger {
         format: &Formatter,
     ) -> Result<()> {
         fs::create_dir_all(directory)?;
+        let commodities_name = "commodities.journal";
+        let mut commodities =
+            BufWriter::new(File::create(directory.join(commodities_name))?);
+        self.write_commodities(repo, &mut commodities, format)?;
+        commodities.flush()?;
         let mut years = std::collections::BTreeSet::new();
         for tx in repo.transactions.iter() {
             if let Some(split) = tx.splits().iter().next() {
@@ -59,6 +64,7 @@ impl Hledger {
         }
         let mut global =
             BufWriter::new(File::create(directory.join("hledger.journal"))?);
+        writeln!(global, "include {commodities_name}")?;
         let last_year = years.last().copied();
         for year in years {
             let journal_name = format!("{year}.journal");
@@ -89,6 +95,26 @@ impl Hledger {
             writeln!(global, "include {price_name}")?;
         }
         global.flush()?;
+        Ok(())
+    }
+
+    fn write_commodities(
+        &self,
+        repo: &Repository,
+        buf: &mut impl Write,
+        format: &Formatter,
+    ) -> Result<()> {
+        for com in repo.commodities.iter_commodities() {
+            buf.write_all(b"commodity ")?;
+            buf.write_all(format.display_symbol(com).as_bytes())?;
+            buf.write_all(b"\n   format ")?;
+            let v = Value {
+                commodity: com.clone(),
+                amount: Decimal::ONE_THOUSAND,
+            };
+            buf.write_all(v.display(format).as_bytes())?;
+            buf.write_all(b"\n")?;
+        }
         Ok(())
     }
 
@@ -128,16 +154,8 @@ impl Exporter for Hledger {
         let mut buf = BufWriter::new(file);
         let now = Local::now();
 
-        for com in repo.commodities.iter_commodities() {
-            buf.write_all(b"commodity ")?;
-            buf.write_all(format.display_symbol(com).as_bytes())?;
-            buf.write_all(b"\n   format ")?;
-            let v = Value {
-                commodity: com.clone(),
-                amount: Decimal::ONE_THOUSAND,
-            };
-            buf.write_all(v.display(format).as_bytes())?;
-            buf.write_all(b"\n")?;
+        if self.year_filter.is_none() {
+            self.write_commodities(repo, &mut buf, format)?;
         }
 
         for tx in repo.transactions.iter() {
